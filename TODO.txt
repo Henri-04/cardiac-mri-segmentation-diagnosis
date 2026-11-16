@@ -1,0 +1,13 @@
+# rajouter des métriques 
+
+Loss : 
+
+-> dice loss
+-> CE 
+
+-> CE + (lambda * dice loss)
+
+Métriques 
+
+-> distance de haussdorff 
+-> intersection over union 
