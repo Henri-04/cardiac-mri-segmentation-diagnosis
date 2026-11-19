@@ -1,0 +1,22 @@
+{
+  "run_id": "20261118_212954_103027",
+  "model": "UNet + CE + Dice",
+  "dataset": "./Data/",
+  "epochs": 300,
+  "batch_size": 128,
+  "batch_size_val": 64,
+  "learning_rate": 0.01,
+  "dice_weight": 1.0,
+  "pseudo_threshold": 0.95,
+  "unlabeled_loss_weight": 0.1,
+  "compute_hausdorff": false,
+  "hausdorff_every_epochs": 30,
+  "seed": 42,
+  "classes": [
+    "Fond",
+    "VD",
+    "Myo",
+    "VG"
+  ],
+  "device": "cuda"
+}

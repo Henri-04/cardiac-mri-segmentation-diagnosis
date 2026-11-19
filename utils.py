@@ -170,3 +170,5 @@ def computeMulticlassDSC(logits, targets, num_classes=4):
 
         dsc = (2.0 * intersection + 1e-8) / (cardinality + 1e-8)
         return dsc.cpu().numpy()  # Retourne un tableau de 3 scores (VD, Myocarde, VG)
+
+

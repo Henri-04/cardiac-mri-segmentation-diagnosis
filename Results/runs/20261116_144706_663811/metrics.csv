@@ -1,0 +1,1 @@
+epoch,train_loss,val_loss,Fond_dice,Fond_iou,Fond_hausdorff_px,VD_dice,VD_iou,VD_hausdorff_px,Myo_dice,Myo_iou,Myo_hausdorff_px,VG_dice,VG_iou,VG_hausdorff_px
