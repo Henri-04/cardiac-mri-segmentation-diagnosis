@@ -87,7 +87,6 @@ class MedicalImageDataset(Dataset):
     def __len__(self):
         return len(self.imgs)
 
-#3 transfomations -> flip / mirror / rotate 
     def augment(self, img, mask):
         if random() > 0.5:
             img = ImageOps.flip(img)
@@ -106,16 +105,12 @@ class MedicalImageDataset(Dataset):
         img = Image.open(img_path)
         mask = Image.open(mask_path).convert('L')
 
-
-        #ameliore le contraste en redistribuant les niveaux de luminosité des pixels
         if self.equalize:
             img = ImageOps.equalize(img)
 
-        #fait la data augmentation 
         if self.augmentation:
             img, mask = self.augment(img, mask)
 
-        
         if self.transform:
             img = self.transform(img)
             mask = self.mask_transform(mask)

@@ -1,6 +1,16 @@
+# Données (licence ACDC) : jamais dans le dépôt
 /Data
 /MetaData
 /mini_data
-/__pycache__
+
+# Sorties générées (se régénèrent à partir du code)
+/models
+/Results
 /runs
 /Statistics
+*.pth
+
+# Fichiers temporaires
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store

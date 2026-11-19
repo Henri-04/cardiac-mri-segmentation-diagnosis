@@ -21,8 +21,7 @@ import scipy.spatial
 
 labels = {0: 'Background', 1: 'Foreground'}
 
-#dice loss -> ne pas utiliser car non différentiable 
-# +problème binaire 
+
 def computeDSC(pred, gt):
     dscAll = []
     pdb.set_trace()
@@ -35,7 +34,7 @@ def computeDSC(pred, gt):
 
     return DSC.mean()
 
-#obtenir liste des images
+
 def getImageImageList(imagesFolder):
     if os.path.exists(imagesFolder):
         imageNames = [f for f in os.listdir(imagesFolder) if isfile(join(imagesFolder, f))]
@@ -44,7 +43,7 @@ def getImageImageList(imagesFolder):
 
     return imageNames
 
-#mettre en gpu 
+
 def to_var(x):
     if torch.cuda.is_available():
         x = x.cuda()
@@ -117,58 +116,4 @@ def inference(net, img_batch, modelName, epoch):
 class MaskToTensor(object):
     def __call__(self, img):
         return torch.from_numpy(np.array(img, dtype=np.int32)).float()
-
-
-
-## ------- implementation custom de la dice loss ------
-
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-
-class SoftDiceLoss(nn.Module):
-    def __init__(self, num_classes=4, include_background=False, smooth=1e-5):
-        super(SoftDiceLoss, self).__init__()
-        self.num_classes = num_classes
-        self.include_background = include_background
-        self.smooth = smooth
-        self.softmax = nn.Softmax(dim=1)
-
-    def forward(self, logits, targets):
-        # Sécurité si getTargetSegmentation().squeeze() a supprimé la dimension batch (batch_size=1)
-        if targets.ndim == 2:
-            targets = targets.unsqueeze(0)
-
-        probs = self.softmax(logits)
-        targets_one_hot = F.one_hot(targets, num_classes=self.num_classes).permute(0, 3, 1, 2).float()
-
-        # On ignore le canal 0 (fond) pour équilibrer les 3 structures cardiaques
-        start_idx = 0 if self.include_background else 1
-        probs = probs[:, start_idx:]
-        targets_one_hot = targets_one_hot[:, start_idx:]
-
-        dims = (0, 2, 3)
-        intersection = torch.sum(probs * targets_one_hot, dims)
-        cardinality = torch.sum(probs + targets_one_hot, dims)
-
-        dice_per_class = (2.0 * intersection + self.smooth) / (cardinality + self.smooth)
-        return 1.0 - dice_per_class.mean()
-
-
-def computeMulticlassDSC(logits, targets, num_classes=4):
-    """Remplace computeDSC de utils.py pour suivre le score Dice réel (sans le fond)."""
-    with torch.no_grad():
-        if targets.ndim == 2:
-            targets = targets.unsqueeze(0)
-        probs = F.softmax(logits, dim=1)
-        hard_preds = predToSegmentation(probs)  # Réutilisation directe de utils.py
-        targets_one_hot = F.one_hot(targets, num_classes=num_classes).permute(0, 3, 1, 2).float()
-
-        dims = (0, 2, 3)
-        intersection = torch.sum(hard_preds[:, 1:] * targets_one_hot[:, 1:], dims)
-        cardinality = torch.sum(hard_preds[:, 1:] + targets_one_hot[:, 1:], dims)
-
-        dsc = (2.0 * intersection + 1e-8) / (cardinality + 1e-8)
-        return dsc.cpu().numpy()  # Retourne un tableau de 3 scores (VD, Myocarde, VG)
-
 
