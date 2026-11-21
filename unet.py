@@ -46,7 +46,7 @@ class _DecoderBlock(nn.Module):
 class UNet(nn.Module):
     def __init__(self, num_classes):
         super().__init__()
-        self.enc1 = _EncoderBlock(3, 4) # Input image in RGB
+        self.enc1 = _EncoderBlock(1, 4) # Input image in grayscale
         self.enc2 = _EncoderBlock(4, 8)
         self.enc3 = _EncoderBlock(8, 16)
         self.enc4 = _EncoderBlock(16, 32, dropout=True)

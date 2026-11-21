@@ -24,8 +24,11 @@ class MedicalDatasets(Dataset):
 
         img_dir = os.path.join(self.img_dir, filename)
         gt_dir = os.path.join(self.gt_dir, filename)
+
+        # print(f"Image mode : {Image.open(img_dir).mode}")
+        # print(f"GT mode : {Image.open(gt_dir).mode}")
         
-        img = Image.open(img_dir).convert("RGB") # Convert img to RGB to match standard pretrained NN architectures
+        img = Image.open(img_dir).convert("L")   # Convert to grayscale to have one pixel value for each class
         gt = Image.open(gt_dir).convert("L")     # Convert to grayscale to have one pixel value for each class
 
         if self.img_transform:
@@ -38,56 +41,58 @@ class MedicalDatasets(Dataset):
             if random.random() > 0.5:
                 img = TF.vflip(img)
                 gt = TF.vflip(gt)
-                # print("Applying vflip.")
+                print("Applying vflip.")
 
             if random.random() > 0.5:
-                # print("Applying hflip.")
+                print("Applying hflip.")
                 img = TF.hflip(img)
                 gt = TF.hflip(gt)
 
             if random.random() > 0.5:
                 brightness_factor = random.uniform(0.5,1.5)
                 img = TF.adjust_brightness(img,brightness_factor)
-                # print(f"Applying brightness factor (Image only): {brightness_factor}.")
+                print(f"Applying brightness factor (Image only): {brightness_factor}.")
 
             if random.random() > 0.5:
                 contrast_factor = random.uniform(0.5,1.5)
                 img = TF.adjust_contrast(img,contrast_factor)
-                # print(f"Applying contrast factor (Image only): {contrast_factor}.")
-                
+                print(f"Applying contrast factor (Image only): {contrast_factor}.")
+
+            # Default settings
+            angle = 0
+            translate = [0,0]
+            scale = 1.0
+            shear = 0
+
             if random.random() > 0.5:
-                angle = round(random.uniform(-20,20), 1)
-                translate = [round(random.randint(-25,25), 1), round(random.randint(-25,25), 1)]
-                scale = round(random.uniform(0.8,1.2), 1)
-                shear = round(random.uniform(-10,10), 1)
+                angle = random.uniform(-20, 20)
+                print(f"Applying {angle} angle.")
+            if random.random() > 0.5:
+                translate = [random.randint(-25, 25), random.randint(-25, 25)]
+                print(f"Applying {translate} translation.")
+            if random.random() > 0.5:
+                scale = random.uniform(0.8, 1.2)
+                print(f"Applying {scale} scale.")
+            if random.random() > 0.5:
+                shear = random.uniform(-10, 10)
+                print(f"Applying {shear} shear.")
 
-                # Note: uncomment to set custom parameters
-                # angle = 0
-                # translate = [0,0]
-                # scale = 1.0
-                # shear = 0
-
-                # print(f"Applying {angle} angle.")
-                # print(f"Applying {translate} translation.")
-                # print(f"Applying {scale} scale.")
-                # print(f"Applying {shear} shear.")
-
-                img = TF.affine(
-                    img,
-                    angle=angle,
-                    translate=translate,
-                    scale=scale,
-                    shear=shear,
-                    interpolation=InterpolationMode.BILINEAR # Each pixel computes a weighted sum of the 4 pixels around.
-                )
-                gt = TF.affine(
-                    gt,
-                    angle=angle,
-                    translate=translate,
-                    scale=scale,
-                    shear=shear,
-                    interpolation=InterpolationMode.NEAREST # Each pixel copies the closest of the 4 pixels around.
-                )
+            img = TF.affine(
+                img,
+                angle=angle,
+                translate=translate,
+                scale=scale,
+                shear=shear,
+                interpolation=InterpolationMode.BILINEAR # Each pixel computes a weighted sum of the 4 pixels around.
+            )
+            gt = TF.affine(
+                gt,
+                angle=angle,
+                translate=translate,
+                scale=scale,
+                shear=shear,
+                interpolation=InterpolationMode.NEAREST # Each pixel copies the closest of the 4 pixels around.
+            )
 
         # Convert [0.0, 0.3333, 0.6667, 1.0] to integer class IDs [0, 1, 2, 3] for later loss computation
         gt = torch.round(gt*3).long()
