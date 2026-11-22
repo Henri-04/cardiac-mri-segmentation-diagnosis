@@ -44,10 +44,11 @@ class CategoricalCrossEntropy(nn.Module):
 
 
 class DiceLoss(nn.Module):
-    def __init__(self, smooth=1e-6, ignore_index=-1):
+    def __init__(self, smooth=1e-6, ignore_index=-100, include_background=False):
         super().__init__()
         self.smooth = smooth
         self.ignore_index = ignore_index
+        self.include_background = include_background
 
     def forward(self, outputs, masks):
         # outputs : (N, C, H, W) -> raw logits
@@ -88,8 +89,32 @@ class DiceLoss(nn.Module):
         dice_per_class = (2.0 * intersection + self.smooth) / (cardinality + self.smooth)
 
         # ------------------------------------------------------------------
-        # STEP 4: Average across classes and convert to a loss (1 - Dice)
+        # STEP 4: Optionally drop the background, average over classes, loss = 1 - Dice
         # ------------------------------------------------------------------
+        if not self.include_background:
+            dice_per_class = dice_per_class[1:]                            # Keep RV, Myo, LV only
+
         loss = 1.0 - dice_per_class.mean()
+
+        return loss
+
+class CCEDiceLoss(nn.Module):
+    def __init__(self, cce_weight=1.0, dice_weight=1.0, include_background=False):
+        super().__init__()
+        self.cce = CategoricalCrossEntropy()
+        self.dice = DiceLoss(include_background=include_background)
+        self.cce_weight = cce_weight
+        self.dice_weight = dice_weight
+
+    def forward(self, outputs, masks):
+        # outputs : (N, C, H, W) -> raw logits
+        # masks   : (N, H, W)    -> ground-truth class indices (0 to C-1) or no class (ignore_index)
+
+        # Compute each loss separately
+        cce_loss = self.cce(outputs, masks)
+        dice_loss = self.dice(outputs, masks)
+
+        # Weighted sum of the two losses
+        loss = self.cce_weight * cce_loss + self.dice_weight * dice_loss
 
         return loss
