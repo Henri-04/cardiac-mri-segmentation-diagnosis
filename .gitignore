@@ -1,11 +1,11 @@
 # Data
-/Data
-/MetaData
+/data
+/metaData
 /mini_data
 
 # Outputs
 /models
-/Results
+/results
 /runs
 /Statistics
 *.pth
