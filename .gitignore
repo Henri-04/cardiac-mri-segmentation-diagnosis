@@ -1,11 +1,17 @@
-# Data
-/data
+# Data: keep the folder structure, ignore the contents
+/data/**
+!/data/**/
+!/data/**/.gitkeep
 /metaData
 /mini_data
 
-# Outputs
+# Results: keep the folder structure, ignore the contents
+/results/**
+!/results/**/
+!/results/**/.gitkeep
+
+# Other outputs
 /models
-/results
 /runs
 /Statistics
 *.pth
