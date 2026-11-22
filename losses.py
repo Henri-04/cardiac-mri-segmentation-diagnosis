@@ -41,3 +41,55 @@ class CategoricalCrossEntropy(nn.Module):
         loss = pixel_losses.sum() / total_valid_pixels
 
         return loss
+
+
+class DiceLoss(nn.Module):
+    def __init__(self, smooth=1e-6, ignore_index=-1):
+        super().__init__()
+        self.smooth = smooth
+        self.ignore_index = ignore_index
+
+    def forward(self, outputs, masks):
+        # outputs : (N, C, H, W) -> raw logits
+        # masks   : (N, H, W)    -> ground-truth class indices (0 to C-1) or no class (ignore_index)
+
+        # ------------------------------------------------------------------
+        # STEP 1: Convert raw logits to probabilities p in [0, 1] using Softmax
+        # (Using the max-shift trick for numerical stability)
+        # ------------------------------------------------------------------
+        max_logits, _ = torch.max(outputs, dim=1, keepdim=True)
+        exp_logits = torch.exp(outputs - max_logits)
+        probs = exp_logits / torch.sum(exp_logits, dim=1, keepdim=True)
+
+        # ------------------------------------------------------------------
+        # STEP 2: Handle ignore_index and One-Hot encode the ground-truth masks
+        # ------------------------------------------------------------------
+        valid_mask = (masks != self.ignore_index)
+        safe_masks = torch.where(valid_mask, masks, torch.zeros_like(masks))
+
+        # One-hot encode: (N, H, W) -> (N, H, W, C) -> permute to (N, C, H, W)
+        one_hot_masks = torch.zeros_like(probs)
+        one_hot_masks.scatter_(dim=1, index=safe_masks.unsqueeze(1), value=1.0)
+
+        # Zero out ignored pixels in both predictions and ground truth
+        valid_mask_4d = valid_mask.unsqueeze(1).float()
+        probs = probs * valid_mask_4d
+        one_hot_masks = one_hot_masks * valid_mask_4d
+
+        # ------------------------------------------------------------------
+        # STEP 3: Compute intersection and union per class across (N, H, W)
+        # ------------------------------------------------------------------
+        # Sum over batch (dim=0), height (dim=2), and width (dim=3), keeping classes (dim=1)
+        dims = (0, 2, 3)
+        intersection = torch.sum(probs * one_hot_masks, dim=dims)
+        cardinality = torch.sum(probs + one_hot_masks, dim=dims)
+
+        # Dice coefficient per class: (2 * intersection + smooth) / (cardinality + smooth)
+        dice_per_class = (2.0 * intersection + self.smooth) / (cardinality + self.smooth)
+
+        # ------------------------------------------------------------------
+        # STEP 4: Average across classes and convert to a loss (1 - Dice)
+        # ------------------------------------------------------------------
+        loss = 1.0 - dice_per_class.mean()
+
+        return loss
