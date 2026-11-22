@@ -77,4 +77,4 @@ class UNet(nn.Module):
         dec1 = self.dec1(torch.cat([dec2, F.interpolate(enc1, dec2.size()[2:], mode='bilinear')], 1))
         final = self.final(dec1)
 
-        return F.upsample(final, x.size()[2:], mode='bilinear')
+        return F.interpolate(final, x.size()[2:], mode='bilinear')
