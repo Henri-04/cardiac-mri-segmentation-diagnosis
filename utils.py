@@ -172,3 +172,98 @@ def computeMulticlassDSC(logits, targets, num_classes=4):
         return dsc.cpu().numpy()  # Retourne un tableau de 3 scores (VD, Myocarde, VG)
 
 
+
+##### nouvelle loss
+
+class FocalTverskyCELoss(nn.Module):
+    def __init__(
+        self,
+        num_classes=4,
+        class_weights=None,
+        gamma_ce=2.0,
+        alpha=0.3,
+        beta=0.7,
+        gamma_tversky=1.33,
+        lambda_ce=1.0,
+        lambda_tversky=1.0,
+        include_background=False,
+        smooth=1e-5,
+    ):
+        """
+        Combinaison Weighted Focal Cross-Entropy + Batch Focal Tversky Loss.
+
+        Paramètres :
+        - class_weights  : liste ou tenseur de taille num_classes (ex: [0.2, 1.0, 1.5, 1.0]).
+        - gamma_ce       : exposant focal pour la CE (0.0 = Weighted CE standard, 2.0 = Focal CE).
+        - alpha, beta    : poids des Faux Positifs (alpha) et Faux Négatifs (beta).
+                           alpha=0.3, beta=0.7 favorise le rappel (évite de trouer Myo/VD).
+        - gamma_tversky  : exposant focal sur (1 - TI) (>= 1.0 pour éviter l'explosion de gradient).
+        - lambda_ce, lambda_tversky : pondération relative entre les deux termes.
+        """
+        super().__init__()
+        self.num_classes = num_classes
+        self.gamma_ce = gamma_ce
+        self.alpha = alpha
+        self.beta = beta
+        self.gamma_tversky = gamma_tversky
+        self.lambda_ce = lambda_ce
+        self.lambda_tversky = lambda_tversky
+        self.include_background = include_background
+        self.smooth = smooth
+
+        if class_weights is not None:
+            weights_tensor = torch.tensor(class_weights, dtype=torch.float32)
+            # register_buffer déplace automatiquement les poids sur le GPU lors de .to(device)
+            self.register_buffer("class_weights", weights_tensor)
+        else:
+            self.class_weights = None
+
+    def forward(self, logits, targets):
+        # Passage forcé en float32 pour la stabilité numérique sous AMP
+        logits = logits.float()
+        if targets.ndim == 2:
+            targets = targets.unsqueeze(0)
+
+        # ---------------------------------------------------------
+        # 1. Weighted Focal Cross-Entropy (échelle pixel)
+        # ---------------------------------------------------------
+        # CE non pondérée par pixel pour extraire la vraie probabilité pt = exp(-CE)
+        ce_per_pixel = F.cross_entropy(logits, targets, reduction="none")
+        pt = torch.exp(-ce_per_pixel)
+        focal_ce = ((1.0 - pt) ** self.gamma_ce) * ce_per_pixel
+
+        if self.class_weights is not None:
+            pixel_weights = self.class_weights[targets]
+            # Normalisation par la somme des poids (identique à nn.CrossEntropyLoss)
+            loss_ce = (focal_ce * pixel_weights).sum() / pixel_weights.sum().clamp_min(1e-6)
+        else:
+            loss_ce = focal_ce.mean()
+
+        # ---------------------------------------------------------
+        # 2. Batch Focal Tversky Loss (échelle région)
+        # ---------------------------------------------------------
+        probs = F.softmax(logits, dim=1)
+        targets_one_hot = (
+            F.one_hot(targets, num_classes=self.num_classes)
+            .permute(0, 3, 1, 2)
+            .float()
+        )
+
+        start_idx = 0 if self.include_background else 1
+        probs = probs[:, start_idx:]
+        targets_one_hot = targets_one_hot[:, start_idx:]
+
+        # Somme sur le batch et les dimensions spatiales (B, H, W) -> 1 valeur par classe
+        dims = (0, 2, 3)
+        tp = torch.sum(probs * targets_one_hot, dims)
+        fp = torch.sum(probs * (1.0 - targets_one_hot), dims)
+        fn = torch.sum((1.0 - probs) * targets_one_hot, dims)
+
+        tversky_index = (tp + self.smooth) / (
+            tp + self.alpha * fp + self.beta * fn + self.smooth
+        )
+        # Clamp léger pour éviter 0**gamma instable en rétropropagation
+        focal_tversky = torch.pow((1.0 - tversky_index).clamp_min(1e-6), self.gamma_tversky)
+        loss_tversky = focal_tversky.mean()
+
+        return self.lambda_ce * loss_ce + self.lambda_tversky * loss_tversky
