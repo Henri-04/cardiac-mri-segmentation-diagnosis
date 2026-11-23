@@ -1,0 +1,11 @@
+-> selection d'une image affichage du nombre de pixels par classe : calcul de métriques 
+
+
+image, label, image_path = val_set[5]
+mask = getTargetSegmentation(label.unsqueeze(0)).cpu().numpy()
+
+print("Image :", image_path)
+print("Valeurs brutes du masque :", torch.unique(label).tolist())
+print("Nombre de pixels par indice :", dict(zip(*np.unique(mask, return_counts=True))))
+
+
