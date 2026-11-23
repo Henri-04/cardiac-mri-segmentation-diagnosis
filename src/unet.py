@@ -82,3 +82,71 @@ class UNet(nn.Module):
         final = self.final(dec1)
 
         return F.interpolate(final, x.size()[2:], mode='bilinear')
+
+class _DoubleConv(nn.Module):
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.block = nn.Sequential(
+            nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True),
+        )
+
+    def forward(self, x):
+        return self.block(x)
+
+
+class _Down(nn.Module):
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.pool = nn.MaxPool2d(kernel_size=2, stride=2)
+        self.conv = _DoubleConv(in_channels, out_channels)
+
+    def forward(self, x):
+        return self.conv(self.pool(x))
+
+
+class _Up(nn.Module):
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.up = nn.ConvTranspose2d(in_channels, in_channels // 2, kernel_size=2, stride=2)
+        self.conv = _DoubleConv(in_channels, out_channels)
+
+    def forward(self, x, skip):
+        x = self.up(x)
+        x = torch.cat([skip, x], dim=1)
+        return self.conv(x)
+
+
+class UNetPaper(nn.Module):
+    def __init__(self, num_classes, in_channels=1, base_channels=32):
+        super().__init__()
+        c = base_channels
+        # Encoder
+        self.inc = _DoubleConv(in_channels, c)
+        self.down1 = _Down(c, 2 * c)
+        self.down2 = _Down(2 * c, 4 * c)
+        self.down3 = _Down(4 * c, 8 * c)
+        self.down4 = _Down(8 * c, 16 * c)
+        # Decoder
+        self.up1 = _Up(16 * c, 8 * c)
+        self.up2 = _Up(8 * c, 4 * c)
+        self.up3 = _Up(4 * c, 2 * c)
+        self.up4 = _Up(2 * c, c)
+        # 1x1 conv: one score map (logits) per class
+        self.final = nn.Conv2d(c, num_classes, kernel_size=1)
+
+    def forward(self, x):
+        x1 = self.inc(x)
+        x2 = self.down1(x1)
+        x3 = self.down2(x2)
+        x4 = self.down3(x3)
+        x5 = self.down4(x4)
+        x = self.up1(x5, x4)
+        x = self.up2(x, x3)
+        x = self.up3(x, x2)
+        x = self.up4(x, x1)
+        return self.final(x)
