@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 
+
 class CategoricalCrossEntropy(nn.Module):
     def __init__(self, ignore_index=-100):
         super().__init__()
@@ -97,6 +98,7 @@ class DiceLoss(nn.Module):
         loss = 1.0 - dice_per_class.mean()
 
         return loss
+
 
 class CCEDiceLoss(nn.Module):
     def __init__(self, cce_weight=1.0, dice_weight=1.0, include_background=False):

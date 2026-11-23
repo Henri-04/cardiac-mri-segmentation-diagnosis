@@ -2,6 +2,7 @@ import torch.nn as nn
 import torch
 import torch.nn.functional as F
 
+
 def initialize_weights(*models):
     for model in models:
         for module in model.modules():
@@ -12,6 +13,7 @@ def initialize_weights(*models):
             elif isinstance(module, nn.BatchNorm2d):
                 module.weight.data.fill_(1)
                 module.bias.data.zero_()
+
 
 class _EncoderBlock(nn.Module):
     def __init__(self, in_channels, out_channels, dropout=False):
@@ -29,6 +31,7 @@ class _EncoderBlock(nn.Module):
     def forward(self, x):
         return self.encode(x)
 
+
 class _DecoderBlock(nn.Module):
     def __init__(self, in_channels, middle_channels, out_channels):
         super().__init__()
@@ -42,6 +45,7 @@ class _DecoderBlock(nn.Module):
 
     def forward(self, x):
         return self.decode(x)
+
 
 class UNet(nn.Module):
     def __init__(self, num_classes):
