@@ -42,22 +42,22 @@ class MedicalDatasets(Dataset):
             if random.random() > 0.5:
                 img = TF.vflip(img)
                 gt = TF.vflip(gt)
-                print("Applying vflip.")
+                # print("Applying vflip.")
 
             if random.random() > 0.5:
-                print("Applying hflip.")
                 img = TF.hflip(img)
                 gt = TF.hflip(gt)
+                # print("Applying hflip.")
 
             if random.random() > 0.5:
                 brightness_factor = random.uniform(0.5,1.5)
                 img = TF.adjust_brightness(img,brightness_factor)
-                print(f"Applying brightness factor (Image only): {brightness_factor}.")
+                # print(f"Applying brightness factor (Image only): {brightness_factor}.")
 
             if random.random() > 0.5:
                 contrast_factor = random.uniform(0.5,1.5)
                 img = TF.adjust_contrast(img,contrast_factor)
-                print(f"Applying contrast factor (Image only): {contrast_factor}.")
+                # print(f"Applying contrast factor (Image only): {contrast_factor}.")
 
             # Default settings
             angle = 0
@@ -67,16 +67,16 @@ class MedicalDatasets(Dataset):
 
             if random.random() > 0.5:
                 angle = random.uniform(-20, 20)
-                print(f"Applying {angle} angle.")
+                # print(f"Applying {angle} angle.")
             if random.random() > 0.5:
                 translate = [random.randint(-25, 25), random.randint(-25, 25)]
-                print(f"Applying {translate} translation.")
+                # print(f"Applying {translate} translation.")
             if random.random() > 0.5:
                 scale = random.uniform(0.8, 1.2)
-                print(f"Applying {scale} scale.")
+                # print(f"Applying {scale} scale.")
             if random.random() > 0.5:
                 shear = random.uniform(-10, 10)
-                print(f"Applying {shear} shear.")
+                # print(f"Applying {shear} shear.")
 
             img = TF.affine(
                 img,
@@ -86,6 +86,7 @@ class MedicalDatasets(Dataset):
                 shear=shear,
                 interpolation=InterpolationMode.BILINEAR # Each pixel computes a weighted sum of the 4 pixels around.
             )
+            
             gt = TF.affine(
                 gt,
                 angle=angle,
