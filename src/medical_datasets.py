@@ -8,14 +8,17 @@ import torch
 
 
 class MedicalDatasets(Dataset):
-    def __init__(self, split_dir, img_transform=None, mask_transform=None, augment=False):
+    def __init__(self, split_dir, img_transform=None, mask_transform=None, augment=False,
+                 img_folder="Img", gt_folder="GT", pseudo=False, ignore_index=-100):
         self.split_dir = split_dir
-        self.img_dir = os.path.join(split_dir, "Img")
-        self.gt_dir = os.path.join(split_dir, "GT")
+        self.img_dir = os.path.join(split_dir, img_folder)
+        self.gt_dir = os.path.join(split_dir, gt_folder)
         self.filenames = sorted([img for img in os.listdir(self.img_dir) if img.lower().endswith(".png")])
         self.img_transform = img_transform
         self.mask_transform = mask_transform
         self.augment = augment
+        self.pseudo = pseudo
+        self.ignore_index = ignore_index
 
     def __len__(self):
         return len(self.filenames)
@@ -96,7 +99,31 @@ class MedicalDatasets(Dataset):
                 interpolation=InterpolationMode.NEAREST # Each pixel copies the closest of the 4 pixels around.
             )
 
-        # Convert [0.0, 0.3333, 0.6667, 1.0] to integer class IDs [0, 1, 2, 3] for later loss computation
-        gt = torch.round(gt*3).long()
+        if self.pseudo:
+            # Pseudo-labels: ToTensor divided by 255 -> multiply back to get raw values [0, 1, 2, 3] and 255
+            gt = torch.round(gt * 255).long()
+            gt[gt == 255] = self.ignore_index # Low-confidence pixels are ignored by the loss
+        else:
+            # Real GT: [0.0, 0.3333, 0.6667, 1.0] -> class IDs [0, 1, 2, 3]
+            gt = torch.round(gt * 3).long()
         
         return img, gt
+
+
+class UnlabeledDataset(Dataset):
+    # Images only (no mask): used to generate pseudo-labels
+    def __init__(self, img_dir, img_transform=None):
+        self.img_dir = img_dir
+        self.filenames = sorted([img for img in os.listdir(img_dir) if img.lower().endswith(".png")])
+        self.img_transform = img_transform
+
+    def __len__(self):
+        return len(self.filenames)
+
+    def __getitem__(self, idx):
+        filename = self.filenames[idx]
+        img = Image.open(os.path.join(self.img_dir, filename)).convert("L")
+        if self.img_transform:
+            img = self.img_transform(img)
+        
+        return img, filename # Filename kept to save the pseudo-label under the same name
