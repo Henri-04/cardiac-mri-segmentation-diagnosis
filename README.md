@@ -3,7 +3,7 @@
 Course project for MTI865 (Deep Learning for Computer Vision, ÉTS). Branch `adrien`.
 
 - **Task 1:** semi-supervised segmentation of cardiac MRI slices into 4 classes: background (BG), right ventricle (RV), myocardium (Myo), left ventricle (LV).
-- **Task 2:** diagnostic classification of each patient into 5 groups (NOR, MINF, DCM, HCM, ARV) by transfer learning from the segmentation network. *(in progress)*
+- **Task 2:** diagnostic classification of each patient into 5 groups (NOR, MINF, DCM, HCM, ARV) using the segmentation network: (A) transfer learning of its encoder, (B) clinical features computed from its predicted masks.
 
 ---
 
@@ -40,7 +40,7 @@ The `data/` and `results/` folders are kept in git as empty structures (`.gitkee
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install ipykernel torch torchvision matplotlib numpy
+pip install ipykernel torch torchvision matplotlib numpy scikit-learn
 ```
 
 ### Alliance cluster (Fir)
@@ -57,6 +57,11 @@ pip install ipykernel torch torchvision matplotlib numpy
        ProxyJump fir
    ```
    Then *Remote-SSH: Connect to Host…* and type the node name (e.g. `fc11020`). The connection only works while the `salloc` job is alive.
+5. Python environment: `~/envs/mti865` (kernel "mti865" in VSCode). Install packages **from a login node**:
+   ```bash
+   source ~/envs/mti865/bin/activate
+   pip install scikit-learn
+   ```
 
 ---
 
@@ -72,18 +77,21 @@ projet_cnn_mti865/
 │   ├── metrics.py          # evaluate(): loss + Dice per class on a loader
 │   ├── pseudo_labeling.py  # generate_pseudo_labels(): teacher predictions + confidence threshold
 │   ├── classification.py   # Labels / phases loading, patient split, slice and ED+ES datasets, UNetClassifier
+│   ├── features.py         # Metadata loading, segmentation of ED/ES slices, clinical features per patient
 │   ├── plots.py            # plot_curves(), save_predictions(), save_all_predictions()
 │   └── utils.py            # set_seed()
 ├── exploration.ipynb       # Data exploration and sanity checks
 ├── train.ipynb             # Segmentation: config -> (pseudo-labels) -> training -> evaluation -> predictions
-├── classification.ipynb    # Diagnosis: data split, ED/ES check, config -> training -> confusion matrix
+├── classification.ipynb    # Diagnosis (A): transfer learning of the encoder -> confusion matrix
+├── diagnosis_features.ipynb# Diagnosis (B): features from predicted masks -> classifiers -> cross-validation
 └── results/                # Outputs (not in git)
     ├── configs/            # Full config of each segmentation run (.json)
     ├── models/             # Best checkpoint of each run (.pth), segmentation and classification
     ├── curves/             # Loss and Dice per epoch (.npz)
     ├── plots/              # Training curves (.png)
     ├── predictions/        # Image / GT / prediction figures
-    └── summary.csv         # One row per segmentation run: settings + Dice per class
+    ├── summary.csv         # One row per segmentation run: settings + Dice per class
+    └── features.csv        # One row per patient: diagnosis + clinical features (approach B)
 ```
 
 ---
@@ -98,10 +106,15 @@ projet_cnn_mti865/
 
 Run names encode what varies, e.g. `UNetPaper32_CustomCCE_AdamW_lr0.001_ep100_wd0.0001_aug_pl0.9`.
 
-### Classification (`classification.ipynb`)
+### Classification, approach A (`classification.ipynb`)
 1. Run the data cells (labels, patient split, ED/ES pairing check, paired datasets).
 2. Edit the configuration cell (segmentation run to transfer from, `in_channels` 1 or 2, frozen or fine-tuned encoder, lr, epochs).
 3. Run the training cell: the best epoch on **patient-level accuracy** is saved, and the confusion matrix is printed.
+
+### Classification, approach B (`diagnosis_features.ipynb`)
+1. Run all cells (no training of a neural network: a few seconds on GPU).
+2. `seg_run` selects the segmentation model used to produce the masks.
+3. Outputs: `results/features.csv`, mean features per group, 5-fold accuracy and confusion matrices, feature importance.
 
 ---
 
@@ -179,7 +192,17 @@ Only the 66 `train/` patients have a diagnosis. They are split **by patient** (a
 | Train | 12 | 12 | 10 | 13 | 6 | 53 |
 | Val | 3 | 3 | 2 | 3 | 2 | 13 |
 
-### Model: `UNetClassifier` (transfer learning)
+### Diagnostic groups (ACDC definitions)
+The groups are defined by clinical measurements, mostly computed from the ED and ES volumes:
+- **NOR:** normal subjects.
+- **MINF:** previous myocardial infarction, LV ejection fraction < 40% and abnormal contraction of several myocardial segments.
+- **DCM:** dilated cardiomyopathy, LV ED volume > 100 mL/m² and LV ejection fraction < 40%.
+- **HCM:** hypertrophic cardiomyopathy, high LV mass, myocardium thickness > 15 mm in some segments at ED, normal ejection fraction.
+- **ARV:** abnormal right ventricle, RV volume > 110 mL/m² or RV ejection fraction < 40%.
+
+**Ejection fraction (EF)** = (V_ED − V_ES) / V_ED: the share of blood pumped out at each heartbeat.
+
+### Approach A — Model: `UNetClassifier` (transfer learning)
 - **Encoder** of the trained `UNetPaper32` (CCE, AdamW, wd 1e-4, aug., Dice 0.914), with its weights.
 - **Head:** global average pooling → dropout 0.5 → linear layer (512 → 5).
 - **Frozen encoder:** only the head learns (tests whether the segmentation features already contain diagnostic information). **Fine-tuned:** all weights learn.
@@ -189,9 +212,22 @@ Only the 66 `train/` patients have a diagnosis. They are split **by patient** (a
 - **Single slice:** one 2D image (1 channel).
 - **ED + ES pair:** the ED and ES slices at the **same position** stacked as 2 channels, so the network can see the contraction. The first convolution is adapted from 1 to 2 input channels (pretrained weights copied to both channels and divided by 2) and stays trainable even when the encoder is frozen.
 
+### Approach B — Clinical features from the predicted masks
+Following the strategy of the best ACDC methods (segmentation, then domain-specific features, then a classifier):
+1. **Segment** every ED and ES slice of each patient with the best segmentation model (`UNetPaper32`, CCE, AdamW, wd 1e-4, aug., Dice 0.914). No network is trained for the diagnosis.
+2. **Volume proxy:** number of pixels of each class (RV, Myo, LV), summed over all slices of a phase.
+3. **10 features per patient:**
+   - Ejection fractions: `LV_EF`, `RV_EF` (scale-invariant)
+   - Ratios between structures: `RV_LV_ratio_ED`, `Myo_LV_ratio_ED`, `Myo_ES_ED_ratio` (scale-invariant)
+   - Volumes normalized by body surface area (Mosteller formula, from height and weight): `LV_ED_bsa`, `LV_ES_bsa`, `RV_ED_bsa`, `RV_ES_bsa`, `Myo_ED_bsa` (approximate: in pixels, since pixel size and slice thickness are not available in the PNGs)
+4. **Classifiers:** logistic regression (with standardized features) and random forest (300 trees).
+5. **Evaluation:** 5-fold stratified cross-validation by patient on the 66 labeled patients (every patient tested exactly once), plus the same 53 / 13 split as approach A for a direct comparison.
+
 ---
 
-## 8. Results — Task 2 (13 val patients, chance level = 20%)
+## 8. Results — Task 2 (chance level = 20%)
+
+### Approach A — transfer learning (13 val patients)
 
 | Run | Input | Encoder | lr | Best patient acc |
 |---|---|---|---|---|
@@ -210,6 +246,62 @@ All runs: 50 epochs, batch size 32, AdamW (wd 1e-4), seed 42.
 4. **ED + ES did not help.**
 5. **DCM and ARV are never correctly predicted**, in any run. These groups are defined by **whole-heart volumes and ejection fractions**, which a network looking at one 2D position at a time cannot measure.
 
+### Approach B — features from the predicted masks
+
+**Mean features per group** (sanity check): the clinical criteria appear directly in the measurements.
+
+| Feature | NOR | MINF | DCM | HCM | ARV |
+|---|---|---|---|---|---|
+| LV_EF | 0.63 | 0.31 | **0.19** | 0.69 | 0.54 |
+| RV_EF | 0.53 | 0.56 | 0.22 | 0.64 | **0.33** |
+| RV_LV_ratio_ED | 1.07 | 0.64 | 0.69 | 0.88 | **2.12** |
+| Myo_LV_ratio_ED | 0.67 | 0.65 | 0.51 | **1.27** | 0.65 |
+| Myo_ES_ED_ratio | 1.18 | 1.15 | 1.06 | 0.98 | 1.10 |
+| LV_ED_bsa | 3019 | 4497 | **6722** | 3134 | 3198 |
+| LV_ES_bsa | 1114 | 3084 | **5502** | 986 | 1448 |
+| RV_ED_bsa | 3216 | 2802 | 4520 | 2710 | **5645** |
+| RV_ES_bsa | 1536 | 1264 | 3559 | 1009 | **3669** |
+| Myo_ED_bsa | 2015 | 2813 | 3509 | **3858** | 1901 |
+
+**Classification:**
+
+| Classifier | 5-fold CV (66 patients) | Same split as approach A (13 val patients) |
+|---|---|---|
+| Logistic regression | **0.833 ± 0.102** | 1.000 |
+| Random forest | **0.834 ± 0.100** | 0.846 |
+
+**Confusion matrices (5-fold CV, rows = true, cols = predicted, order NOR / MINF / DCM / HCM / ARV):**
+
+Logistic regression:
+```
+NOR   [13  0  0  2  0]
+MINF  [ 1 12  2  0  0]
+DCM   [ 0  1 11  0  0]
+HCM   [ 3  0  0 13  0]
+ARV   [ 2  0  0  0  6]
+```
+Random forest:
+```
+NOR   [15  0  0  0  0]
+MINF  [ 1 12  2  0  0]
+DCM   [ 0  3  9  0  0]
+HCM   [ 2  0  0 14  0]
+ARV   [ 2  1  0  0  5]
+```
+
+**Feature importance (random forest):** Myo_LV_ratio_ED 0.161, LV_EF 0.158, LV_ES_bsa 0.153, RV_LV_ratio_ED 0.134, RV_ES_bsa 0.100, RV_EF 0.089, LV_ED_bsa 0.058, RV_ED_bsa 0.055, Myo_ED_bsa 0.049, Myo_ES_ED_ratio 0.042.
+
+### Main findings (approach B)
+1. **83% accuracy (5-fold CV) vs 23–46% for approach A.** Using the segmentation network to *measure* the heart works far better than asking a network to learn the diagnosis from pixels with 53 patients.
+2. **The features match the clinical definitions:** lowest LV EF and largest LV for DCM, low LV EF for MINF, high Myo/LV ratio and normal EF for HCM, high RV/LV ratio and low RV EF for ARV.
+3. **The most important features are the defining quantities** (Myo/LV ratio, LV EF, LV ES volume, RV/LV ratio).
+4. **The 5-fold result is the reliable number.** The 1.000 on 13 patients is partly luck (1 patient = 7.7%).
+5. **Remaining errors are explainable:**
+   - **NOR ↔ HCM:** HCM is defined by **local** wall thickness (> 15 mm in some segments); the Myo/LV ratio is a **global** average, so mild or localized hypertrophy looks normal.
+   - **ARV → NOR:** some ARV patients have an RV only moderately enlarged, close to normal ratios.
+   - **MINF ↔ DCM:** both have a low EF; they are separated by dilation and by **segmental** abnormal contraction (infarct regions), which global measurements do not capture.
+6. **Segmentation bias revealed by the features:** the myocardium's mass does not change during the heartbeat, so `Myo_ES_ED_ratio` should be ~1. Values of 1.06–1.18 suggest the model predicts a slightly thicker myocardium at ES, where the contracted wall is harder to delineate.
+
 ---
 
 ## 9. Difficulties encountered
@@ -224,6 +316,7 @@ All runs: 50 epochs, batch size 32, AdamW (wd 1e-4), seed 42.
 - **Deprecated PyTorch functions:** `nn.init.kaiming_normal` → `kaiming_normal_`, `F.upsample` → `F.interpolate` (same behavior).
 - **Pseudo-label encoding:** real masks use gray levels `0, 85, 170, 255`, where 255 already means LV. Pseudo-labels needed a fifth value for "ignore", so they are stored as raw IDs `0–3` + `255` and decoded differently.
 - **Missing diagnosis labels for `val/`:** the classification validation set was first empty. Solved by splitting the 66 labeled `train/` patients by patient.
+- **Transfer learning of the encoder failed for diagnosis** (approach A, 5 runs near chance level): the frozen encoder underfits, the fine-tuned one memorizes the 53 training patients, and ED + ES inputs did not help. Analysed and solved with approach B.
 
 ---
 
@@ -233,7 +326,10 @@ All runs: 50 epochs, batch size 32, AdamW (wd 1e-4), seed 42.
 - **Single seed per configuration:** given the ~0.02–0.05 run-to-run variation, rankings within that margin are not conclusive. Reporting mean ± std over several seeds would be more rigorous.
 - **2D pooled Dice:** Dice is computed over all 2D slices pooled together, not per 3D volume and per cardiac phase (ED / ES) as in the ACDC challenge, so the numbers are not directly comparable with the challenge leaderboard.
 - **Classification validated on 13 patients only:** one patient = 7.7% accuracy, and selecting the best of 50 noisy epochs favours lucky ones. Cross-validation by patient would be more reliable.
-- **Encoder already saw some classification-val images:** the segmentation encoder was trained on `train/Img`, which includes some of the 13 classification-val patients. It never saw their diagnosis (no label leakage), but it saw their images.
+- **Segmentation model already saw some classification patients:** it was trained on the GT of `train/Img` (12 of the 66 labeled patients). It never saw their diagnosis (no label leakage), but its masks, and therefore their features, are likely slightly better for these patients.
+- **Volumes in pixels, not mL:** pixel size and slice thickness vary between ACDC patients and are not in the PNGs, so absolute volumes are approximate. Ejection fractions and ratios are scale-invariant and not affected.
+- **66 patients for approach B:** the 5-fold accuracy has a ±0.10 standard deviation across folds.
+- **Not directly comparable with the ACDC challenge:** different evaluation set (cross-validation on 66 training patients vs the official 50-patient test set) and volumes in pixels.
 
 ---
 
@@ -241,7 +337,19 @@ All runs: 50 epochs, batch size 32, AdamW (wd 1e-4), seed 42.
 
 - [x] Semi-supervised learning with pseudo-labeling (threshold 0.9): implemented, no gain.
 - [ ] Optional pseudo-labeling variants: stricter threshold (0.99), lower weight on the pseudo-label loss, student initialized from the teacher.
-- [ ] **Task 2 — classification from segmentation outputs:** segment all ED and ES slices with the best UNetPaper32, compute per-patient features (LV and RV ejection fractions, RV/LV and Myo/LV volume ratios, ED volumes normalized by body surface area from height and weight), then a simple classifier (logistic regression / random forest) with 5-fold cross-validation by patient.
+- [x] Task 2, approach A: transfer learning of the segmentation encoder (single slice and ED + ES): implemented, near chance level.
+- [x] Task 2, approach B: clinical features from the predicted masks + classifiers, 5-fold CV: **83%**.
+- [ ] Optional approach B improvements: maximum myocardium thickness feature (for HCM), segmental contraction features (for MINF vs DCM).
 - [ ] Hausdorff distance as a second segmentation metric.
 - [ ] Optional: stronger weight decay (1e-3, 1e-2), widths `base_channels` 16 and 64, several seeds for the final configurations.
 - [ ] Optional: UNet with a pretrained ResNet encoder.
+
+---
+
+## 12. References
+
+- O. Bernard et al., *Deep Learning Techniques for Automatic MRI Cardiac Multi-Structures Segmentation and Diagnosis: Is the Problem Solved?*, IEEE Transactions on Medical Imaging, 2018. (Official ACDC challenge paper.)
+- O. Ronneberger, P. Fischer, T. Brox, *U-Net: Convolutional Networks for Biomedical Image Segmentation*, MICCAI 2015.
+- F. Isensee et al., *Automatic Cardiac Disease Assessment on cine-MRI via Time-Series Segmentation and Domain Specific Features*, STACOM 2017.
+- M. Khened, V. A. Kollerathu, G. Krishnamurthi, *Fully Convolutional Multi-scale Residual DenseNets for Cardiac Segmentation and Automated Cardiac Diagnosis using Ensemble of Classifiers*, Medical Image Analysis, 2019.
+- ACDC challenge website (dataset and group definitions): https://www.creatis.insa-lyon.fr/Challenge/acdc/
