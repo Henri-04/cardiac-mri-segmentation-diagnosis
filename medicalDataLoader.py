@@ -8,6 +8,8 @@ from torch.utils.data import Dataset, DataLoader
 from torchvision import transforms, utils
 from PIL import Image, ImageOps
 from random import random, randint
+from torchvision.transforms import InterpolationMode
+from torchvision.transforms import functional as TF
 
 # Ignore warnings
 import warnings
@@ -95,10 +97,31 @@ class MedicalImageDataset(Dataset):
         if random() > 0.5:
             img = ImageOps.mirror(img)
             mask = ImageOps.mirror(mask)
+
+        # Modifications photométriques : image seulement
         if random() > 0.5:
-            angle = random() * 60 - 30
-            img = img.rotate(angle)
-            mask = mask.rotate(angle)
+            img = TF.adjust_brightness(img, random() + 0.5)
+        if random() > 0.5:
+            img = TF.adjust_contrast(img, random() + 0.5)
+
+        # Paramètres spatiaux partagés entre l'image et le masque
+        angle = random() * 40 - 20 if random() > 0.5 else 0
+        translate = (
+            [randint(-25, 25), randint(-25, 25)]
+            if random() > 0.5 else [0, 0]
+        )
+        scale = 0.8 + random() * 0.4 if random() > 0.5 else 1.0
+        shear = random() * 20 - 10 if random() > 0.5 else 0
+
+        img = TF.affine(
+            img, angle=angle, translate=translate, scale=scale, shear=shear,
+            interpolation=InterpolationMode.BILINEAR,
+        )
+        mask = TF.affine(
+            mask, angle=angle, translate=translate, scale=scale, shear=shear,
+            interpolation=InterpolationMode.NEAREST,
+        )
+
         return img, mask
 
     def __getitem__(self, index):

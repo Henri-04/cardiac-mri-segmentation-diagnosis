@@ -1,13 +1,20 @@
-# rajouter des métriques 
+Segementation 
 
-Loss : 
+_> CCE + Dice 
+_> Pré training (code de henri -> inpainting sur 50 epoch)
+_> Ramp Up : augmentation du lambda de la loss unsipervised à chaque epoch 
+_> Post Processing métamorphique: filtres  / script ? 
+_> Entrainement en précision mixte (cf code henri)
+_> Teacher / Student + MonteCarlo Dropout ? 
+_> Améliorer le data augmentation ? 
+_> Random Search pour trouver les meilleurs paramètres du meilleur modèle 
+_> Architecture UnetPaper 
 
--> dice loss
--> CE 
+_> On en a pas parlé aujourd'hui mais les contraintes anatomiques dans l'entrainement ? 
+ex : borner les tailles des différentes classes / .... 
 
--> CE + (lambda * dice loss)
 
-Métriques 
+Classification 
 
--> distance de haussdorff 
--> intersection over union 
+_> Etat de l'art ? 
+_> Précision : prédire une seule classe avec n images en entrée 
