@@ -38,8 +38,13 @@ def evaluate(model, loader, loss_function, device, num_classes=4):
     eps = 1e-8 # Avoid 0/0 if a class never appears
     dice = (2 * intersection + eps) / (total + eps)
 
+    # IoU per class: |P ∩ G| / |P ∪ G|, with |P ∪ G| = |P| + |G| - |P ∩ G| = total - intersection
+    iou = (intersection + eps) / (total - intersection + eps)
+
     # Keep foreground classes only (RV, Myo, LV) and their mean
     dice_per_class = {name: dice[c].item() for c, name in CLASS_NAMES.items()}
     mean_dice = sum(dice_per_class.values()) / len(dice_per_class)
+    iou_per_class = {name: iou[c].item() for c, name in CLASS_NAMES.items()}
+    mean_iou = sum(iou_per_class.values()) / len(iou_per_class)
 
-    return avg_loss, dice_per_class, mean_dice
+    return avg_loss, dice_per_class, mean_dice, iou_per_class, mean_iou

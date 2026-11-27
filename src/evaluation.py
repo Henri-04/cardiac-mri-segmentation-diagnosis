@@ -8,7 +8,7 @@ from . import metrics, plots, training
 
 
 def evaluate_model(config, summary_path="./results/summary.csv", data_root="./data",
-                   indices=(5, 20, 40, 60)):
+                   indices=(5, 20, 40, 60), save_figures=True):
     # Reload the best checkpoint of a run, compute its val Dice per class, store it in summary.csv,
     # and save the predictions (4 displayed in the notebook + all val images as PNGs)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -20,7 +20,7 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
     model = training.get_model(config).to(device)
     model.load_state_dict(torch.load(f"./results/models/{config['run_name']}.pth", map_location=device))
 
-    val_loss, dice_per_class, mean_dice = metrics.evaluate(
+    val_loss, dice_per_class, mean_dice, iou_per_class, mean_iou = metrics.evaluate(
         model,
         val_loader,
         training.get_loss(config["loss_name"]),
@@ -52,6 +52,10 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         "dice_mean": round(mean_dice, 4),
         "dice_last10_mean": round(float(last10.mean()), 4),
         "dice_last10_std": round(float(last10.std()), 4),
+        "iou_RV": round(iou_per_class["RV"], 4),
+        "iou_Myo": round(iou_per_class["Myo"], 4),
+        "iou_LV": round(iou_per_class["LV"], 4),
+        "iou_mean": round(mean_iou, 4),
         "pseudo_teacher": config.get("pseudo_teacher") or "",
         "pseudo_threshold": config.get("pseudo_threshold", "") if config.get("pseudo_teacher") else "",
     }
@@ -68,12 +72,12 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         writer.writeheader()
         writer.writerows(rows.values())
 
-    print(f"{config['run_name']} | best epoch {best_epoch} | Val Dice {mean_dice:.4f} | {dice_per_class}")
+    print(f"{config['run_name']} | best epoch {best_epoch} | Val Dice {mean_dice:.4f} | Val IoU {mean_iou:.4f}")
 
-    # 4 images displayed in the notebook (+ saved as one figure)
-    plots.save_predictions(model, val_dataset, indices=list(indices), run_name=config["run_name"], device=device)
-
-    # Every val image saved as its own PNG (nothing displayed)
-    plots.save_all_predictions(model, val_dataset, run_name=config["run_name"], device=device)
-
+    if save_figures:
+        # 4 images displayed in the notebook (+ saved as one figure)
+        plots.save_predictions(model, val_dataset, indices=list(indices), run_name=config["run_name"], device=device)
+        # Every val image saved as its own PNG (nothing displayed)
+        plots.save_all_predictions(model, val_dataset, run_name=config["run_name"], device=device)
+    
     return row

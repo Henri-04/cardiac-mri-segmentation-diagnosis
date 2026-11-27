@@ -185,7 +185,7 @@ def run_Training(config, data_root="./data"):
         train_losses.append(epoch_train_loss)
 
         # Validation: same loss for monitoring + Dice per class for model selection
-        epoch_val_loss, dice_per_class, mean_dice = metrics.evaluate(
+        epoch_val_loss, dice_per_class, mean_dice, _, _ = metrics.evaluate(
             model, val_loader, loss_function, device, config["num_classes"]
         )
         val_losses.append(epoch_val_loss)
