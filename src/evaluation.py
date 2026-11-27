@@ -28,6 +28,9 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         config["num_classes"]
     )
 
+    # Hausdorff distances (in pixels), on the same model and val set
+    hd_per_class, mean_hd, hd95_per_class, mean_hd95, missed = metrics.hausdorff(model, val_loader, device)
+
     # Best epoch and last-10 mean read from the saved curves
     curves = np.load(f"./results/curves/{config['run_name']}.npz")
     best_epoch = int(np.argmax(curves["val_dices"])) + 1
@@ -56,6 +59,15 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         "iou_Myo": round(iou_per_class["Myo"], 4),
         "iou_LV": round(iou_per_class["LV"], 4),
         "iou_mean": round(mean_iou, 4),
+        "hd_RV": round(hd_per_class["RV"], 2),
+        "hd_Myo": round(hd_per_class["Myo"], 2),
+        "hd_LV": round(hd_per_class["LV"], 2),
+        "hd_mean": round(mean_hd, 2),
+        "hd95_RV": round(hd95_per_class["RV"], 2),
+        "hd95_Myo": round(hd95_per_class["Myo"], 2),
+        "hd95_LV": round(hd95_per_class["LV"], 2),
+        "hd95_mean": round(mean_hd95, 2),
+        "hd_missed": sum(missed.values()),
         "pseudo_teacher": config.get("pseudo_teacher") or "",
         "pseudo_threshold": config.get("pseudo_threshold", "") if config.get("pseudo_teacher") else "",
     }
@@ -72,7 +84,8 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         writer.writeheader()
         writer.writerows(rows.values())
 
-    print(f"{config['run_name']} | best epoch {best_epoch} | Val Dice {mean_dice:.4f} | Val IoU {mean_iou:.4f}")
+    print(f"{config['run_name']} | best epoch {best_epoch} | Dice {mean_dice:.4f} | IoU {mean_iou:.4f} | "
+          f"HD {mean_hd:.2f} px | HD95 {mean_hd95:.2f} px | missed {sum(missed.values())}")
 
     if save_figures:
         # 4 images displayed in the notebook (+ saved as one figure)

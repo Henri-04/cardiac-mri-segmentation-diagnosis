@@ -1,4 +1,6 @@
 import torch
+import numpy as np
+from scipy import ndimage
 
 # Class IDs in the masks (standard ACDC labels)
 CLASS_NAMES = {1: "RV", 2: "Myo", 3: "LV"}
@@ -48,3 +50,50 @@ def evaluate(model, loader, loss_function, device, num_classes=4):
     mean_iou = sum(iou_per_class.values()) / len(iou_per_class)
 
     return avg_loss, dice_per_class, mean_dice, iou_per_class, mean_iou
+
+
+def _surface_distances(pred, gt):
+    # Distances between the contours of two binary masks (in pixels), in both directions
+    # Contour = mask minus its erosion (pixels of the mask touching the outside)
+    pred_border = pred ^ ndimage.binary_erosion(pred)
+    gt_border = gt ^ ndimage.binary_erosion(gt)
+
+    # Distance transform: for every pixel, distance to the nearest contour pixel
+    dist_to_gt = ndimage.distance_transform_edt(~gt_border)
+    dist_to_pred = ndimage.distance_transform_edt(~pred_border)
+
+    # Predicted contour -> nearest true contour, and true contour -> nearest predicted contour
+    return np.concatenate([dist_to_gt[pred_border], dist_to_pred[gt_border]])
+
+
+def hausdorff(model, loader, device):
+    # Hausdorff distance (HD) and its 95th percentile (HD95) per class, in pixels
+    # Computed per image and per class, then averaged over the images where it is defined
+    model.eval()
+    hd = {name: [] for name in CLASS_NAMES.values()}
+    hd95 = {name: [] for name in CLASS_NAMES.values()}
+    missed = {name: 0 for name in CLASS_NAMES.values()}     # Class in GT but not predicted, or the reverse
+
+    with torch.no_grad():
+        for imgs, masks in loader:
+            preds = torch.argmax(model(imgs.to(device)), dim=1).cpu().numpy()   # (N, H, W)
+            masks = masks.squeeze(1).numpy()                                    # (N, H, W)
+
+            for pred, gt in zip(preds, masks):
+                for c, name in CLASS_NAMES.items():
+                    p, g = (pred == c), (gt == c)
+                    if not p.any() and not g.any():
+                        continue                             # Class absent from both: nothing to measure
+                    if not p.any() or not g.any():
+                        missed[name] += 1                    # Distance undefined: counted separately
+                        continue
+                    d = _surface_distances(p, g)
+                    hd[name].append(d.max())
+                    hd95[name].append(np.percentile(d, 95))
+
+    hd_per_class = {name: float(np.mean(v)) if v else float("nan") for name, v in hd.items()}
+    hd95_per_class = {name: float(np.mean(v)) if v else float("nan") for name, v in hd95.items()}
+    mean_hd = float(np.nanmean(list(hd_per_class.values())))
+    mean_hd95 = float(np.nanmean(list(hd95_per_class.values())))
+
+    return hd_per_class, mean_hd, hd95_per_class, mean_hd95, missed
