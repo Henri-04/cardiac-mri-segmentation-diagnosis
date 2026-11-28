@@ -1,0 +1,15 @@
+{
+    "model_name": "UNetPaper",
+    "base_channels": 32,
+    "loss_name": "CustomCCE",
+    "optimizer_name": "AdamW",
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "num_epochs": 300,
+    "augment": true,
+    "batch_size": 16,
+    "num_workers": 4,
+    "num_classes": 4,
+    "seed": 42,
+    "run_name": "UNetPaper32_CustomCCE_AdamW_lr0.001_ep300_wd0.0001_aug"
+}
