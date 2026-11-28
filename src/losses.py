@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-
+import torch.nn.functional as F
 
 class CategoricalCrossEntropy(nn.Module):
     def __init__(self, ignore_index=-100):
@@ -120,3 +120,34 @@ class CCEDiceLoss(nn.Module):
         loss = self.cce_weight * cce_loss + self.dice_weight * dice_loss
 
         return loss
+
+class FocalCEDiceLoss(nn.Module):
+    def __init__(self, gamma=1.5, smooth=1e-5, lambda_focal=1.0, lambda_dice=1.0):
+        super().__init__()
+        self.gamma = gamma
+        self.smooth = smooth
+        self.lambda_focal = lambda_focal
+        self.lambda_dice = lambda_dice
+
+    def forward(self, logits, targets):
+        # targets: (B, H, W) long
+        targets = targets.long()
+
+        # 1. Focal Cross-Entropy (sans sous-pondérer le fond)
+        ce = F.cross_entropy(logits, targets, reduction="none")
+        pt = torch.exp(-ce)
+        focal_ce = (((1.0 - pt) ** self.gamma) * ce).mean()
+
+        # 2. Soft Dice par image (pénalise fort les FP sur coupes sans VD)
+        probs = F.softmax(logits, dim=1)
+        one_hot = F.one_hot(targets, num_classes=logits.size(1)).permute(0, 3, 1, 2).float()
+
+        # Classes foreground uniquement (1: RV, 2: Myo, 3: LV)
+        p_fg = probs[:, 1:]
+        t_fg = one_hot[:, 1:]
+
+        inter = (p_fg * t_fg).sum(dim=(2, 3))
+        denom = p_fg.sum(dim=(2, 3)) + t_fg.sum(dim=(2, 3))
+        dice_loss = (1.0 - (2.0 * inter + self.smooth) / (denom + self.smooth)).mean()
+
+        return self.lambda_focal * focal_ce + self.lambda_dice * dice_loss
