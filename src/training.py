@@ -94,6 +94,7 @@ def get_datasets(config, data_root="./data"):
         img_transform=img_transform,
         mask_transform=mask_transform,
         augment=config.get("augment", False),
+        crop_box=config.get("crop_box"),
     )
 
     # Semi-supervised: add the pseudo-labeled unlabeled images
@@ -106,6 +107,7 @@ def get_datasets(config, data_root="./data"):
             img_folder="Img-Unlabeled",
             gt_folder=get_pseudo_folder(config),
             pseudo=True,
+            crop_box=config.get("crop_box"),
         )
         train_set = ConcatDataset([train_set, pseudo_set])      # Labeled + pseudo-labeled images
         print(f"Training images : {len(train_set)} ({len(pseudo_set)} pseudo-labeled)")
@@ -115,6 +117,7 @@ def get_datasets(config, data_root="./data"):
         img_transform=img_transform,
         mask_transform=mask_transform,
         augment=False,
+        crop_box=config.get("crop_box"),
     )
     return train_set, val_set
 

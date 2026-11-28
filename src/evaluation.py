@@ -3,7 +3,7 @@ import csv
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
-from . import metrics, plots, training
+from . import metrics, plots, training, cropping
 
 # Suffix added to run_name in summary.csv for each post-processing mode
 PP_SUFFIX = {None: "", "all": "_pp", "largest": "_ppL", "fill": "_ppF", "heart": "_ppH",
@@ -21,6 +21,12 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
 
     model = training.get_model(config).to(device)
     model.load_state_dict(torch.load(f"./results/models/{config['run_name']}.pth", map_location=device))
+
+    if config.get("crop_box"):
+        # Crop model: evaluate on the FULL val images (same metrics as the other runs)
+        _, val_dataset = training.get_datasets({**config, "crop_box": None}, data_root)
+        val_loader = DataLoader(val_dataset, batch_size=config["batch_size"], shuffle=False)
+        model = cropping.CenterCropModel(model, config["crop_box"]).to(device)
 
     val_loss, dice_per_class, mean_dice, iou_per_class, mean_iou = metrics.evaluate(
         model,
@@ -45,6 +51,7 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         "model": config["model_name"],
         "base_channels": config.get("base_channels", "") if config["model_name"] == "UNetPaper" else "",
         "encoder": f"{config['encoder_name']}_{config.get('encoder_weights') or 'scratch'}" if config["model_name"] == "ResNetUNet" else "",
+        "crop": str(config["crop_box"]) if config.get("crop_box") else "",
         "augment": config.get("augment", False),
         "loss": config["loss_name"],
         "optimizer": config["optimizer_name"],

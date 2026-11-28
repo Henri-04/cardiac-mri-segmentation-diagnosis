@@ -5,11 +5,13 @@ import random
 import torchvision.transforms.functional as TF
 from torchvision.transforms import InterpolationMode
 import torch
+import torch.nn.functional as F
 
 
 class MedicalDatasets(Dataset):
     def __init__(self, split_dir, img_transform=None, mask_transform=None, augment=False,
-                 img_folder="Img", gt_folder="GT", pseudo=False, ignore_index=-100):
+                 img_folder="Img", gt_folder="GT", pseudo=False, ignore_index=-100,
+                 crop_box=None, crop_out=256):
         self.split_dir = split_dir
         self.img_dir = os.path.join(split_dir, img_folder)
         self.gt_dir = os.path.join(split_dir, gt_folder)
@@ -19,6 +21,8 @@ class MedicalDatasets(Dataset):
         self.augment = augment
         self.pseudo = pseudo
         self.ignore_index = ignore_index
+        self.crop_box = crop_box          # [top, left, side] fixed square, or None (full image)
+        self.crop_out = crop_out          # Size of the crop after resizing
 
     def __len__(self):
         return len(self.filenames)
@@ -40,6 +44,15 @@ class MedicalDatasets(Dataset):
         
         if self.mask_transform:
             gt = self.mask_transform(gt)
+
+        if self.crop_box is not None:
+            # Same fixed square for every image, enlarged to crop_out x crop_out
+            top, left, side = self.crop_box
+            img = img[:, top:top + side, left:left + side]
+            gt = gt[:, top:top + side, left:left + side]
+            size = (self.crop_out, self.crop_out)
+            img = F.interpolate(img[None], size=size, mode="bilinear", align_corners=False)[0]
+            gt = F.interpolate(gt[None], size=size, mode="nearest")[0]          # Nearest: keeps discrete labels
 
         if self.augment:
             if random.random() > 0.5:

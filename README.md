@@ -78,6 +78,7 @@ projet_cnn_mti865/
 │   ├── losses.py           # CategoricalCrossEntropy, DiceLoss, CCEDiceLoss (written by hand, support ignore_index)
 │   ├── metrics.py          # evaluate(): loss + Dice + IoU per class; hausdorff(): HD, HD95, missed slices
 │   ├── postprocessing.py   # Anatomical post-processing rules (connected components, hole filling), selected by mode
+│   ├── cropping.py         # CenterCropModel: fixed crop -> model -> prediction pasted back into the full image
 │   ├── training.py         # Config -> loss, optimizer, scheduler, model (UNet, UNetPaper, ResNetUNet), datasets; run_Training(), find_max_batch()
 │   ├── evaluation.py       # evaluate_model(): reload a checkpoint, all metrics (+ post-processing), row in summary.csv
 │   ├── pseudo_labeling.py  # generate_pseudo_labels(): teacher predictions + confidence threshold
@@ -175,6 +176,12 @@ Order: components are removed first, then holes are filled. The rules are kept f
 ### Augmentation (training set only)
 Random vertical / horizontal flips, brightness and contrast (image only), and affine transform (rotation ±20°, translation ±25 px, scale 0.8–1.2, shear ±10°), each with probability 0.5. Same geometric transform on image and mask: bilinear interpolation for the image, **nearest** for the mask (to keep discrete class IDs). Pixels coming from outside the image are filled with 0 (background), consistent with the black borders already present in ACDC slices.
 
+### Preprocessing: fixed centre crop (optional, `crop_box` in the config)
+- **Idea:** the heart covers ~5% of the image. Cutting a fixed square around the region where hearts are and enlarging it to 256×256 shows the heart bigger and with less background.
+- **Crop chosen from the training masks only:** the union of the heart bounding boxes of the 204 training slices (rows 90–201, cols 75–193, 112×119 px), plus a 10 px margin, rounded up to a multiple of 16: `crop_box = [73, 62, 144]` (top, left, side), i.e. a **zoom ×1.78**. The same square is used for every image, so nothing depends on the ground truth at test time. Check (not used for the choice): 100% of the val heart pixels fall inside it.
+- **Training:** in `MedicalDatasets`, the crop is applied **before** the augmentation (bilinear for the image, nearest for the mask). The validation during training is done in the cropped space.
+- **Evaluation on full images:** `CenterCropModel` crops the full image, runs the model, resizes the logits back to 144×144 and pastes them into a full 256×256 output (background outside the crop). Dice, HD95, post-processing and M&Ms-2 therefore work unchanged and are comparable with the other runs. The val loss of a crop model is not comparable (fixed background outside the crop).
+
 ### Regularization
 Data augmentation, BatchNorm, dropout (baseline UNet), weight decay (AdamW), and early stopping (best epoch on val Dice).
 
@@ -213,6 +220,7 @@ RV / Myo / LV / Best = val Dice of the best epoch (saved checkpoint). **Last-10*
 | UNetPaper64 | CCE | AdamW, 1e-3 | – | ✔ | – | 0.857 | 0.880 | 0.960 | 0.899 | 0.878 ± 0.014 |
 | ResNet34-UNet, scratch (24.4M) | CCE | AdamW, 1e-3 | – | ✔ | – | 0.870 | 0.861 | 0.959 | 0.897 | 0.879 ± 0.012 |
 | ResNet34-UNet, ImageNet (24.4M) | CCE | AdamW, 1e-3 | – | ✔ | – | 0.884 | 0.866 | 0.963 | 0.905 | 0.876 ± 0.015 |
+| UNetPaper32, crop 144 (zoom ×1.78) | CCE | AdamW, 1e-3 | – | ✔ | – | 0.864 | 0.857 | 0.955 | 0.892 | 0.859 ± 0.010 |
 | UNetPaper32 | Dice | AdamW, 1e-3 | – | ✔ | – | 0.882 | 0.878 | 0.957 | 0.906 | 0.869 ± 0.021 |
 | UNetPaper32 | CCE + Dice | AdamW, 1e-3 | – | ✔ | – | 0.857 | 0.883 | 0.964 | 0.901 | 0.855 ± 0.019 |
 | UNetPaper32 | CCE | SGD, 1e-3 | – | ✔ | – | 0.264 | 0.230 | 0.804 | 0.433 | 0.365 ± 0.058 |
@@ -245,6 +253,7 @@ All runs: 300 epochs (pseudo-labeling: 100), batch size 16, seed 42. Weight deca
 11. **LV is the easiest class** (large, round, well contrasted); **RV and Myo** remain the hardest.
 12. **Capacity is saturated around width 32:** UNetPaper16 and UNetPaper64 are both slightly below UNetPaper32 (see "Width study" below).
 13. **A ResNet34 encoder, pretrained or not, does not beat UNetPaper32** (see "ResNet encoder" below).
+14. **A fixed centre crop with zoom does not help either** (see "Fixed centre crop" below). For the crop run, RV / Myo / LV / Best are computed on the full images (`CenterCropModel`); the last-10 is computed in the cropped space.
 
 ### Width study (UNetPaper + CCE + AdamW (wd 1e-4) + augmentation)
 
@@ -286,6 +295,25 @@ Same settings as the reference; only the model changes.
 3. **Pretraining may give sharper contours:** HD95 4.00 px vs 4.85 px (scratch), the lowest of all models, with slightly better RV and Myo Dice. With a single seed and a 0.85 px gap, this is a lead, not a conclusion. Both ResNet versions miss more slices than the reference (14–15 vs 5).
 4. **The ResNet architecture itself brings nothing:** from scratch, it is slightly below UNetPaper32 (0.879 vs 0.892) with 3× more parameters, and less stable (last-10 std ±0.012–0.015 vs ±0.008). This confirms the width study: with 204 labeled images, more capacity does not help.
 5. **Conclusion:** ImageNet features (natural RGB photos) mainly help convergence speed on grayscale MRI, not final accuracy. This is consistent with the literature, where UNets trained from scratch (e.g. nnU-Net) remain among the best methods on ACDC. **UNetPaper32 stays the reference model.**
+
+### Fixed centre crop (UNetPaper32 + CCE + AdamW (wd 1e-4) + augmentation)
+
+Same settings as the reference; only the input changes (fixed 144×144 square enlarged to 256×256, zoom ×1.78). Metrics on the **full** val images.
+
+| | **Reference (full image)** | Crop 144 (zoom ×1.78) |
+|---|---|---|
+| **Dice, best epoch** | **0.914** (ep 249) | 0.892 (ep 176) |
+| Dice RV / Myo / LV | 0.900 / 0.876 / 0.967 | 0.864 / 0.857 / 0.955 |
+| Last-10 (val during training) | **0.892 ± 0.008** | 0.859 ± 0.010 (cropped space) |
+| HD / HD95 (px), raw | 6.32 / 4.66 | 6.31 / **4.30** |
+| Missed slices, raw | **5** | 14 |
+| With `heart_size`: Dice / HD95 | **0.914** / 4.39 | 0.893 / **4.13** |
+
+1. **The Dice drops by ~0.02–0.03 on every class** (best 0.914 → 0.892, last-10 0.892 → 0.859). This is at the edge of the run-to-run noise, but the direction is the same for all three classes, and **RV and Myo, the classes the zoom was meant to help, do not benefit**.
+2. **HD95 is slightly lower (4.30 vs 4.66 px), but missed slices almost triple (14 vs 5).** Missed slices are excluded from the HD mean, so this gain is not reliable (same pattern as the ResNet runs).
+3. **The evaluation pipeline is consistent:** the Dice on full images (0.892) matches the Dice computed in the cropped space during training (0.888), so the crop contains every heart and the paste-back works.
+4. **Probable cause:** the zoom creates no new information (the crop is only interpolated), while the receptive field of the UNet now covers ~1.78× less anatomy. Context around the heart helps to separate RV and Myo from neighbouring structures. The background was not the bottleneck: on full images, the reference already reaches LV 0.967.
+5. **Conclusion:** with 256×256 inputs and a UNet that already sees the whole heart, cropping and zooming brings no gain. A two-stage version (crop following the predicted heart, larger zoom) would likely suffer from the same loss of context and was not pursued. **The full image is kept.** A crop **without** zoom (144×144 at native size) would tell whether the zoom or the crop itself is responsible (not tested).
 
 ### Boundary metrics: IoU, HD, HD95 (raw predictions, best checkpoint)
 
@@ -578,6 +606,9 @@ ARV   [ 2  1  0  0  5]
 - [ ] Optional: stronger weight decay (1e-3, 1e-2), several seeds for the final configurations.
 - [x] UNet with a ResNet34 encoder, ImageNet-pretrained and from scratch: no gain over UNetPaper32; pretraining only speeds up the start of training.
 - [ ] Optional: compare the pretrained and from-scratch ResNet34-UNet on M&Ms-2 (robustness to new scanners).
+- [x] Fixed centre crop with zoom ×1.78 (crop chosen from the training masks): no gain (Dice 0.892 vs 0.914), full image kept.
+- [ ] Optional: same crop without zoom (144×144 at native size), to separate the effect of the zoom from the effect of the crop.
+- [ ] Optional: per-image intensity normalization (z-score or percentile clipping), evaluated on ACDC and M&Ms-2.
 
 ---
 
@@ -595,7 +626,7 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 | **LR scheduler** (cosine annealing) | ✅ (done) | Much more stable end of training (std ±0.001–0.002); small gain for SGD, none for AdamW. | – |
 | **Dice per class plotted per epoch** (keep the mean too) | ✅ | Trivial: already saved in the `.npz`. Shows which class is learned when (e.g. the "steps" in the Dice-loss run). | 1 |
 | **Understand loss spikes** (e.g. `UNetPaper32_DiceLoss_Adam_lr0.001_ep300`) | ✅ | Likely causes: constant lr with Adam, small batches where a class is absent (unstable Dice gradient), BatchNorm statistics with batch 16. Log the gradient norm; try gradient clipping and a scheduler. | 2 |
-| **ROI cropping / zoom on the heart** | ✅ | Classic ACDC trick against class imbalance: the heart is a small part of the image. Simple version: crop around the heart predicted by a first model (two-stage). A fixed center crop is risky if the heart is not centered. | 2 |
+| **ROI cropping / zoom on the heart** | ✅ (fixed crop done) | Fixed centre crop 144 px + zoom ×1.78, chosen from the training masks: Dice 0.892 vs 0.914, no gain (loss of context). Two-stage version not pursued. See section 6. | – |
 | Class imbalance in the loss (class-weighted CE, focal loss) | ✅ | Background already excluded from the Dice loss and the metric. Weighting CE is a one-line change; effect likely small given current results. | 3 |
 | Exclude background | ✅ (done) | Already done in `DiceLoss` and in the reported Dice. CE must keep BG (it is a real class to predict). | – |
 | **Label smoothing** | ✅ | Easy regularizer (targets 0.9 / 0.033 instead of 1 / 0): better calibrated confidences, useful later for pseudo-label thresholds. Small expected gain on Dice. Needs adding to the custom CE. | 3 |
@@ -650,7 +681,7 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 2. ~~Shared metrics (Dice + IoU + HD + HD95)~~ (done). Dice-per-class curves still to plot.
 3. ~~Post-processing (no retraining)~~ (done: `heart_size`).
 4. ~~Architecture variations (width 16 / 64) and ResNet encoder~~ (done: no gain, UNetPaper32 kept).
-5. ROI cropping, label smoothing, upsampling, batch size, mixed precision.
+5. ~~ROI cropping~~ (done: fixed crop, no gain). Label smoothing, upsampling, batch size, mixed precision.
 6. 3 seeds for the final configurations.
 
 ---
