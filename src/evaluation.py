@@ -81,6 +81,7 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         "hd_missed": sum(missed.values()),
         "pseudo_teacher": config.get("pseudo_teacher") or "",
         "pseudo_threshold": config.get("pseudo_threshold", "") if config.get("pseudo_teacher") else "",
+        "semi_method": config.get("semi_method") or "",
         "postprocess": postprocess or "",
     }
 
