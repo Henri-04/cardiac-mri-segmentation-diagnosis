@@ -74,7 +74,10 @@ projet_cnn_mti865/
 │   ├── medical_datasets.py # MedicalDatasets (image + GT or pseudo-label), UnlabeledDataset (image only)
 │   ├── unet.py             # UNet (small baseline) and UNetPaper (Ronneberger et al. 2015)
 │   ├── losses.py           # CategoricalCrossEntropy, DiceLoss, CCEDiceLoss (written by hand, support ignore_index)
-│   ├── metrics.py          # evaluate(): loss + Dice per class on a loader
+│   ├── metrics.py          # evaluate(): loss + Dice + IoU per class; hausdorff(): HD, HD95, missed slices
+│   ├── postprocessing.py   # Anatomical post-processing rules (connected components, hole filling), selected by mode
+│   ├── training.py         # Config -> loss, optimizer, scheduler, model, datasets; run_Training(), find_max_batch()
+│   ├── evaluation.py       # evaluate_model(): reload a checkpoint, all metrics (+ post-processing), row in summary.csv
 │   ├── pseudo_labeling.py  # generate_pseudo_labels(): teacher predictions + confidence threshold
 │   ├── classification.py   # Labels / phases loading, patient split, slice and ED+ES datasets, UNetClassifier
 │   ├── features.py         # Metadata loading, segmentation of ED/ES slices, clinical features per patient
@@ -84,13 +87,14 @@ projet_cnn_mti865/
 ├── train.ipynb             # Segmentation: config -> (pseudo-labels) -> training -> evaluation -> predictions
 ├── classification.ipynb    # Diagnosis (A): transfer learning of the encoder -> confusion matrix
 ├── diagnosis_features.ipynb# Diagnosis (B): features from predicted masks -> classifiers -> cross-validation
+├── analysis.ipynb          # Last-10 metric for all runs, re-evaluation of all runs, post-processing ablation
 └── results/                # Outputs (not in git)
     ├── configs/            # Full config of each segmentation run (.json)
     ├── models/             # Best checkpoint of each run (.pth), segmentation and classification
     ├── curves/             # Loss and Dice per epoch (.npz)
     ├── plots/              # Training curves (.png)
     ├── predictions/        # Image / GT / prediction figures
-    ├── summary.csv         # One row per segmentation run: settings + Dice per class
+    ├── summary.csv         # One row per run and post-processing mode: settings + Dice, IoU, HD, HD95, missed
     └── features.csv        # One row per patient: diagnosis + clinical features (approach B)
 ```
 
@@ -102,7 +106,11 @@ projet_cnn_mti865/
 1. Edit **only** the configuration cell (model, base channels, loss, optimizer, lr, weight decay, epochs, augmentation, pseudo-label teacher and threshold, seed).
 2. If `pseudo_teacher` is set, run the pseudo-label generation cell: the teacher is rebuilt from its saved config and labels the 1004 unlabeled images.
 3. Run the training cell: the best epoch (highest mean val Dice) is saved, with the curves and the plot.
-4. Run the evaluation cell: reloads the checkpoint, computes the Dice per class, writes a row in `results/summary.csv`, and saves the predictions.
+4. Run the evaluation cell: reloads the checkpoint, computes Dice, IoU, HD and HD95 per class, writes a row in `results/summary.csv`, and saves the predictions.
+
+### Re-evaluation and post-processing (`analysis.ipynb`)
+- `evaluation.evaluate_model(config, save_figures=False, postprocess=mode)` re-evaluates a saved run without retraining.
+- `mode` is `None` (raw), `"largest"`, `"fill"`, `"all"`, `"heart"`, `"heart_fill"` or `"heart_size"` (final rule). Each mode gets its own row in `summary.csv`, with a suffix (`_ppL`, `_ppF`, `_pp`, `_ppH`, `_ppHF`, `_ppHS`).
 
 Run names encode what varies, e.g. `UNetPaper32_CustomCCE_AdamW_lr0.001_ep100_wd0.0001_aug_pl0.9`.
 
@@ -124,6 +132,24 @@ Run names encode what varies, e.g. `UNetPaper32_CustomCCE_AdamW_lr0.001_ep100_wd
 - **Metric:** Dice per class (RV, Myo, LV) on **hard predictions** (`argmax`), intersections and totals accumulated over the whole validation set, then mean of the 3 foreground classes.
 - **Background is excluded** from the reported Dice: it covers ~95% of the pixels and its Dice is always close to 1. Background errors are already reflected in the foreground Dice (false positives / false negatives).
 - **Model selection on val Dice, not val loss:** each loss has its own scale, so val losses cannot be compared across runs. Val Dice is the same criterion for every model. The loss is only used for training (gradients); the Dice is used to select and compare.
+- **Two numbers per run:**
+  - **Best:** val Dice of the best epoch (the saved checkpoint). It is the maximum of a noisy curve over 300 epochs, chosen on the same 74 images, so it is **optimistic**.
+  - **Last-10 mean ± std:** mean val Dice over the last 10 epochs. More robust: it measures what the model gives at the end of training, without picking a lucky epoch. Used as the **main comparison metric**.
+- **IoU** per class, accumulated like the Dice (`IoU = |P ∩ G| / (|P| + |G| − |P ∩ G|)`). It is a monotonic function of the Dice (`IoU = Dice / (2 − Dice)`), so it gives the same ranking; reported for comparison with other work.
+- **Hausdorff distance (HD) and HD95**, computed on the best checkpoint only (slower than the Dice):
+  - Computed **per image and per class**, between the predicted and true contours (contour = mask minus its erosion), in both directions, then averaged over the images. A distance between contours cannot be pooled over the dataset like the Dice.
+  - **HD** = maximum contour distance: very sensitive to a single stray pixel far from the heart. **HD95** = 95th percentile of the distances: more robust. **Lower is better.**
+  - **In pixels**, not mm: the pixel size is not stored in the PNGs.
+  - **Missed slices:** if a class is in the GT but not in the prediction (or the reverse), the distance is undefined. These slices are **counted separately** (`hd_missed`) instead of getting an arbitrary value, and are excluded from the HD mean. HD must therefore always be read together with `missed`: a model that misses a class entirely on hard slices could otherwise look better.
+
+### Anatomical post-processing (`postprocessing.py`)
+Applied to the hard predictions (`argmax`) at evaluation time, slice by slice (2D), with no retraining. Removed pixels are assigned to **background**. Connected components use 8-connectivity, so diagonal pixels of the thin Myo ring stay connected. Rules tested:
+- **Largest component per class (`largest`):** for RV, Myo and LV, keep only the largest connected component.
+- **Fill holes (`fill`):** pixels fully enclosed by the LV (or RV) are assigned to it. In ACDC, papillary muscles and trabeculations are **included in the LV cavity**, so holes there are systematic errors. **Never applied to the Myo**: its "hole" is the LV.
+- **Largest heart component (`heart`):** keep only the largest connected component of the foreground (RV ∪ Myo ∪ LV together).
+- **Large heart components (`heart_size`, final rule):** remove a foreground component only if it is smaller than **20% of the largest one**. The ratio was fixed a priori, not tuned on val.
+
+Order: components are removed first, then holes are filled. The rules are kept fixed and simple, because tuning them on the 4-patient val set and reporting val scores would be optimistic.
 
 ### Losses (written by hand in `losses.py`)
 - **CategoricalCrossEntropy:** log-softmax with the max trick for numerical stability. Checked against `torch.nn.CrossEntropyLoss` (identical values up to ~1e-7).
@@ -141,6 +167,11 @@ Random vertical / horizontal flips, brightness and contrast (image only), and af
 ### Regularization
 Data augmentation, BatchNorm, dropout (baseline UNet), weight decay (AdamW), and early stopping (best epoch on val Dice).
 
+### Optimizers and learning-rate schedule
+- **Adam / AdamW** (lr 1e-3), **SGD** and **SGD + Nesterov** (momentum 0.9, lr 1e-3, 1e-2, 1e-1), all with weight decay 1e-4 except the first Adam runs.
+- Each optimizer is tested at its own typical lr range (Adam ~1e-3, SGD ~1e-2–1e-1).
+- **Cosine annealing** (`CosineAnnealingLR`, `T_max` = number of epochs, `eta_min` = 1% of the initial lr), stepped once per epoch.
+
 ### Semi-supervised learning: pseudo-labeling
 1. **Teacher:** best supervised model (`UNetPaper32`, CCE, AdamW, wd 1e-4, augmentation, val Dice 0.914).
 2. **Generation:** the teacher predicts the 1004 unlabeled images. For each pixel, the max softmax probability is the confidence; pixels below the threshold (0.9) are marked **ignore**. Pseudo-labels are saved as PNGs with raw class IDs `0–3` and `255` for ignored pixels (decoded with `round(x * 255)`, then `255 → ignore_index`).
@@ -148,37 +179,107 @@ Data augmentation, BatchNorm, dropout (baseline UNet), weight decay (AdamW), and
 
 ---
 
-## 6. Results — Task 1 (validation set, Dice)
+## 6. Results — Task 1 (validation set)
 
-| Model | Loss | Optimizer | Aug. | Semi-sup. | RV | Myo | LV | **Mean** |
-|---|---|---|---|---|---|---|---|---|
-| UNet (60k) | CCE | Adam | – | – | 0.556 | 0.508 | 0.752 | 0.605 |
-| UNet (60k) | Dice | Adam | – | – | 0.660 | 0.611 | 0.808 | 0.693 |
-| UNet (60k) | CCE + Dice | Adam | – | – | 0.555 | 0.629 | 0.810 | 0.665 |
-| UNetPaper32 | CCE | Adam | – | – | 0.820 | 0.802 | 0.931 | 0.851 |
-| UNetPaper32 | Dice | Adam | – | – | 0.805 | 0.824 | 0.928 | 0.852 |
-| UNetPaper32 | CCE + Dice | Adam | – | – | 0.807 | 0.830 | 0.942 | 0.860 |
-| UNetPaper32 | CCE | Adam | ✔ | – | 0.880 | 0.872 | 0.959 | 0.903 |
-| UNetPaper32 | Dice | Adam | ✔ | – | 0.883 | 0.877 | 0.963 | 0.908 |
-| UNetPaper32 | CCE + Dice | Adam | ✔ | – | 0.872 | 0.872 | 0.956 | 0.900 |
-| UNetPaper32 | CCE | AdamW, wd 1e-4 | ✔ | – | 0.900 | 0.876 | 0.967 | **0.914** |
-| UNetPaper32 | Dice | AdamW, wd 1e-4 | ✔ | – | 0.882 | 0.878 | 0.957 | 0.906 |
-| UNetPaper32 | CCE + Dice | AdamW, wd 1e-4 | ✔ | – | 0.857 | 0.883 | 0.964 | 0.901 |
-| UNetPaper32 | CCE | AdamW, wd 1e-4 | ✔ | Pseudo-labels (t = 0.9) | 0.895 | 0.875 | 0.969 | 0.913 |
+RV / Myo / LV / Best = val Dice of the best epoch (saved checkpoint). **Last-10** = mean ± std of the mean val Dice over the last 10 epochs (main comparison metric).
 
-Supervised runs: lr 1e-3, 300 epochs, batch size 16, seed 42. Semi-supervised run: 100 epochs. Full table in `results/summary.csv`.
+| Model | Loss | Optimizer, lr | Sched. | Aug. | Semi-sup. | RV | Myo | LV | Best | **Last-10** |
+|---|---|---|---|---|---|---|---|---|---|---|
+| UNet (60k) | CCE | Adam, 1e-3 | – | – | – | 0.556 | 0.508 | 0.752 | 0.605 | 0.531 ± 0.023 |
+| UNet (60k) | Dice | Adam, 1e-3 | – | – | – | 0.660 | 0.611 | 0.808 | 0.693 | 0.635 ± 0.035 |
+| UNet (60k) | CCE + Dice | Adam, 1e-3 | – | – | – | 0.555 | 0.629 | 0.810 | 0.665 | 0.590 ± 0.035 |
+| UNet (60k) | CCE | SGD, 1e-3 | – | – | – | 0.058 | 0.053 | 0.100 | 0.070 | 0.000 ± 0.000 |
+| UNet (60k) | Dice | SGD, 1e-3 | – | – | – | 0.073 | 0.021 | 0.131 | 0.075 | 0.074 ± 0.000 |
+| UNet (60k) | CCE + Dice | SGD, 1e-3 | – | – | – | 0.000 | 0.000 | 0.539 | 0.180 | 0.133 ± 0.029 |
+| UNetPaper32 | CCE | Adam, 1e-3 | – | – | – | 0.820 | 0.802 | 0.931 | 0.851 | 0.777 ± 0.014 |
+| UNetPaper32 | Dice | Adam, 1e-3 | – | – | – | 0.805 | 0.824 | 0.928 | 0.852 | 0.837 ± 0.009 |
+| UNetPaper32 | CCE + Dice | Adam, 1e-3 | – | – | – | 0.807 | 0.830 | 0.942 | 0.860 | 0.840 ± 0.004 |
+| UNetPaper32 | CCE | Adam, 1e-3 | – | ✔ | – | 0.880 | 0.872 | 0.959 | 0.903 | 0.866 ± 0.011 |
+| UNetPaper32 | Dice | Adam, 1e-3 | – | ✔ | – | 0.883 | 0.877 | 0.963 | 0.908 | 0.886 ± 0.013 |
+| UNetPaper32 | CCE + Dice | Adam, 1e-3 | – | ✔ | – | 0.872 | 0.872 | 0.956 | 0.900 | 0.868 ± 0.017 |
+| UNetPaper32 | CCE | **AdamW, 1e-3** | – | ✔ | – | 0.900 | 0.876 | 0.967 | **0.914** | **0.892 ± 0.008** |
+| UNetPaper32 | Dice | AdamW, 1e-3 | – | ✔ | – | 0.882 | 0.878 | 0.957 | 0.906 | 0.869 ± 0.021 |
+| UNetPaper32 | CCE + Dice | AdamW, 1e-3 | – | ✔ | – | 0.857 | 0.883 | 0.964 | 0.901 | 0.855 ± 0.019 |
+| UNetPaper32 | CCE | SGD, 1e-3 | – | ✔ | – | 0.264 | 0.230 | 0.804 | 0.433 | 0.365 ± 0.058 |
+| UNetPaper32 | CCE | SGD, 1e-2 | – | ✔ | – | 0.844 | 0.846 | 0.953 | 0.881 | 0.860 ± 0.015 |
+| UNetPaper32 | CCE | SGD, 1e-1 | – | ✔ | – | 0.864 | 0.879 | 0.958 | 0.900 | 0.888 ± 0.006 |
+| UNetPaper32 | CCE | SGD Nesterov, 1e-3 | – | ✔ | – | 0.336 | 0.317 | 0.788 | 0.480 | 0.395 ± 0.042 |
+| UNetPaper32 | CCE | SGD Nesterov, 1e-2 | – | ✔ | – | 0.776 | 0.846 | 0.940 | 0.854 | 0.840 ± 0.007 |
+| UNetPaper32 | CCE | SGD Nesterov, 1e-1 | – | ✔ | – | 0.869 | 0.874 | 0.964 | 0.902 | 0.869 ± 0.024 |
+| UNetPaper32 | CCE | AdamW, 1e-3 | cosine | ✔ | – | 0.862 | 0.864 | 0.953 | 0.893 | 0.875 ± 0.002 |
+| UNetPaper32 | CCE | SGD Nesterov, 1e-1 | cosine | ✔ | – | 0.865 | 0.860 | 0.947 | 0.891 | 0.877 ± 0.001 |
+| UNetPaper32 | CCE | AdamW, 1e-3 | – | ✔ | Pseudo-labels (t = 0.9) | 0.895 | 0.875 | 0.969 | 0.913 | 0.882 ± 0.015 |
+
+All runs: 300 epochs (pseudo-labeling: 100), batch size 16, seed 42. Weight decay 1e-4 for AdamW and all UNetPaper32 SGD runs. Full table in `results/summary.csv`.
 
 ### Main findings
-1. **Model capacity was the main bottleneck:** 0.66–0.69 (UNet, 60k) → 0.85–0.86 (UNetPaper32, 7.8M). Slices that the small model missed almost entirely are now correctly segmented.
-2. **Augmentation gives about +0.05** for every loss (0.85–0.86 → 0.90–0.91), well above run-to-run noise.
-3. **Loss choice matters little once the model is large enough:** the 3 losses are within ~0.01 of each other with UNetPaper32, while they differed with the small UNet.
-4. **Weight decay 1e-4 (AdamW) has no significant effect** on top of augmentation (differences within noise).
-5. **Pseudo-labeling (threshold 0.9) gives no gain** (0.913 vs 0.914, within noise). Analysis:
+1. **Model capacity was the main bottleneck:** best 0.66–0.69 → 0.85–0.86, last-10 0.53–0.64 → 0.78–0.84 (UNet 60k → UNetPaper32 7.8M). Slices that the small model missed almost entirely are now correctly segmented.
+2. **Augmentation helps for every loss:** +0.04 to +0.06 on the best epoch, +0.03 to +0.09 on the last-10 mean (e.g. CCE 0.777 → 0.866, Dice 0.837 → 0.886), well above run-to-run noise.
+3. **Loss choice matters little once the model is large enough:** the 3 losses are within ~0.01–0.03 of each other with UNetPaper32, while they differed with the small UNet.
+4. **Weight decay 1e-4 (AdamW) has no clear effect** on top of augmentation: +0.011 for CCE, but −0.002 and +0.001 for the two other losses (within noise).
+5. **The best-epoch score overestimates the model by ~0.02–0.05:** it is the highest peak of a noisy curve, selected on the same 74 val images. The last-10 mean is a more honest comparison metric.
+6. **SGD works only with a proper learning rate:** at lr 1e-3 it is far from converged (best epoch = 300, ~0.4 Dice); at lr 1e-1 it matches the Adam family (last-10 0.888 vs 0.892 for AdamW). The failure of the first SGD runs came from the learning rate, not from SGD itself.
+7. **Nesterov momentum has no consistent effect** (+0.05, −0.03, +0.002 on the best epoch for lr 1e-3, 1e-2, 1e-1: mixed signs, within noise).
+8. **The cosine scheduler mainly brings stability:** the last-10 std drops from ±0.008–0.024 to ±0.001–0.002, so the final epoch can be used directly without picking a lucky one. It slightly helps SGD + Nesterov (0.869 → 0.877) but not AdamW (0.892 → 0.875). A possible explanation: with a tiny final lr the model fits the training set ever more closely (train loss ~0.005), losing the regularizing noise of a larger lr. With a single seed, these differences are at the edge of the noise.
+9. **Ranking on the last-10 mean:** the best configurations (AdamW, SGD 1e-1, Dice loss, pseudo-labels, cosine runs) are all within ~0.02 of each other. The reference **UNetPaper32 + CCE + AdamW (wd 1e-4) + augmentation** stays first on both metrics (best 0.914, last-10 0.892). **Further tuning of the optimizer and scheduler is unlikely to bring gains beyond noise.**
+10. **Pseudo-labeling (threshold 0.9) gives no gain** (0.913 vs 0.914, within noise). Analysis:
    - **The threshold filters almost nothing:** 99.0% of the pixels are kept. Networks are often overconfident, so the teacher's errors are learned as if they were true (*confirmation bias*).
    - **Pseudo-labels dominate** the training set (1004 vs 204 images, 5:1).
    - **The student overfits after ~60 epochs:** train loss ~0.003 while val loss rises (0.013 → 0.020).
    - **Pseudo-labels contain less heart than real masks** (97.9% BG vs ~95%), suggesting more slices with little heart in the unlabeled set, or under-segmentation by the teacher.
-6. **LV is the easiest class** (large, round, well contrasted); **RV and Myo** remain the hardest.
+11. **LV is the easiest class** (large, round, well contrasted); **RV and Myo** remain the hardest.
+
+### Boundary metrics: IoU, HD, HD95 (raw predictions, best checkpoint)
+
+| Run (UNetPaper32) | Dice | IoU | HD (px) | HD95 (px) | Missed |
+|---|---|---|---|---|---|
+| CCE, AdamW, aug (reference) | **0.914** | **0.844** | 6.32 | 4.66 | **5** |
+| CCE, AdamW, aug, pseudo-labels | 0.913 | 0.843 | 6.15 | 4.20 | 11 |
+| CCE, SGD Nesterov 1e-1, aug | 0.902 | 0.825 | 6.22 | 4.15 | 16 |
+| Dice, Adam, aug | 0.908 | 0.834 | 5.82 | **3.73** | 10 |
+| Dice, AdamW, aug | 0.906 | 0.830 | 5.82 | 3.83 | 16 |
+| Dice, Adam, no aug | 0.852 | 0.746 | 13.69 | 8.35 | 21 |
+
+All runs in `results/summary.csv`.
+
+1. **Dice and HD do not rank the models the same way:** the reference has the best Dice and the fewest missed slices, the Dice-loss runs have the tightest contours (lowest HD95). The two metrics measure different errors (overlap vs boundary).
+2. **Augmentation helps contours even more than overlap:** for the Dice loss, HD 13.69 → 5.82 px with augmentation (Dice +0.05). Without augmentation, the model predicts stray blobs far from the heart.
+3. **RV has by far the largest HD95** (~7–9 px vs ~2 px for Myo and LV on the best models), consistent with its lower Dice.
+
+### Post-processing ablation (val set, best checkpoint)
+
+| Run | Mode | Dice | HD (px) | HD95 (px) | HD95 RV / Myo / LV | Missed |
+|---|---|---|---|---|---|---|
+| CCE, AdamW, aug (reference) | raw | 0.9142 | 6.32 | 4.66 | 9.31 / 1.83 / 2.83 | 5 |
+| | largest | 0.9146 | 5.61 | 4.35 | 8.60 / **2.94** / 1.52 | 5 |
+| | heart | 0.9120 | 5.89 | 4.43 | 9.93 / 1.83 / 1.52 | 7 |
+| | **heart_size** | 0.9144 | 5.84 | 4.39 | 9.82 / 1.83 / 1.52 | 6 |
+| CCE, AdamW, aug, pseudo-labels | raw | 0.9130 | 6.15 | 4.20 | 9.22 / 1.81 / 1.55 | 11 |
+| | largest | 0.9142 | 4.90 | 3.74 | 7.82 / **2.00** / 1.39 | 11 |
+| | heart | 0.9134 | 5.16 | 3.59 | 7.41 / 1.80 / 1.55 | 11 |
+| | **heart_size** | 0.9134 | 5.16 | 3.59 | 7.41 / 1.80 / 1.55 | 12 |
+| Dice, Adam, aug | raw | 0.9078 | 5.82 | 3.73 | 7.35 / 2.12 / 1.73 | 10 |
+| | largest | 0.9086 | 5.35 | 4.01 | 7.01 / **3.30** / 1.73 | 10 |
+| | heart | 0.9050 | 5.50 | 3.78 | 7.47 / 2.12 / 1.73 | 10 |
+| | **heart_size** | 0.9082 | 5.46 | 3.75 | 7.38 / 2.12 / 1.73 | 9 |
+| Dice, AdamW, aug | raw | 0.9059 | 5.82 | 3.83 | 6.88 / 2.70 / 1.92 | 16 |
+| | largest | 0.9062 | 5.19 | 3.97 | **8.62** / 1.83 / 1.44 | 16 |
+| | heart | 0.9044 | 4.78 | 3.44 | 6.70 / 1.72 / 1.92 | 17 |
+| | **heart_size** | 0.9056 | 4.81 | 3.47 | 6.77 / 1.72 / 1.92 | 16 |
+| Dice, Adam, no aug | raw | 0.8521 | 13.69 | 8.35 | 15.77 / 6.21 / 3.09 | 21 |
+| | largest | 0.8523 | 11.59 | 9.72 | **17.24** / **8.80** / 3.11 | 21 |
+| | heart | 0.8494 | 9.37 | 6.15 | 9.03 / 6.30 / 3.12 | **28** |
+| | **heart_size** | 0.8502 | 9.49 | 6.27 | 9.38 / 6.30 / 3.12 | **27** |
+
+Hole filling (`fill`, alone or combined) gave the same numbers as the rule without it on all augmented models, so it is not shown. Bold in the per-class column = degraded compared with raw.
+
+1. **Hole filling has no effect once the model is trained with augmentation:** those models predict compact masks without holes. Only the model without augmentation benefits slightly (Dice +0.0013, LV HD95 3.09 → 2.67 px).
+2. **Largest component per class lowers HD on every model** (distant islands removed) and always helps the LV (a compact blob), **but it damages the Myo:** Myo HD95 1.83 → 2.94 px on the reference. The Myo is a thin ring; when it is predicted with a gap (common on basal slices), it splits into 2 large arcs, and keeping only the largest deletes real myocardium. The RV is sometimes damaged for the same reason (it can be in 2 pieces on basal slices).
+3. **Largest heart component fixes the Myo** (a broken arc still touches the LV or RV, so it stays in the heart component), and gives the best HD95 on 3 of 5 runs, **but it lowers the Dice and increases missed slices** (5 → 7, 21 → 28): when the predicted RV does not touch the Myo, it is a separate, smaller component and the whole real RV is deleted.
+4. **The size threshold (`heart_size`, 20%) is the best compromise:** on the 4 augmented models, Dice equal to raw (±0.0004), **HD −0.4 to −1.0 px**, HD95 equal or lower, no class degraded, missed within ±1 of raw. It is kept as the **final rule**.
+5. **Post-processing cannot fix a weak model:** without augmentation, `heart_size` still increases missed slices (21 → 27), because that model predicts small real structures (often the RV on apical slices) detached from the heart. Lowering the threshold to fix this model would be tuning on val.
+6. **Lesson for anatomical rules:** they must respect the topology of each structure (the Myo is a ring, the RV can be detached from the LV+Myo blob), otherwise they remove correct pixels. Overall, post-processing improves **boundary quality**, not overlap: the Dice gain is ≤ 0.001 on the good models.
+7. **Caveat:** 4 val patients and a single seed per model. Differences of ±1 missed slice or ±0.3 px are within noise.
 
 ---
 
@@ -310,7 +411,8 @@ ARV   [ 2  1  0  0  5]
 - **Non-reproducibility on GPU:** even with a fixed seed, some CUDA operations (e.g. bilinear upsampling backward) are non-deterministic. We chose speed (`cudnn.benchmark = True`), so two runs with the same seed can differ by **~0.02–0.05 in val Dice**. Differences smaller than that are treated as noise.
 - **Val loss more sensitive than train loss:** small weight differences are amplified in `eval()` mode, where BatchNorm uses its running statistics.
 - **Slow training despite the GPU:** data loading took **92%** of each epoch. Mitigated with `num_workers=4`.
-- **SGD with lr 1e-3 failed** (val Dice 0.07–0.18). SGD typically needs a much higher learning rate than Adam; the learning rate was not tuned, so no conclusion is drawn on SGD.
+- **SGD with lr 1e-3 failed** (val Dice 0.07–0.18 on the small UNet, ~0.4 on UNetPaper32). Re-tested with lr 1e-2 and 1e-1: at 1e-1, SGD matches the Adam family. SGD needs a much higher learning rate than Adam.
+- **Optimistic "best epoch" scores:** selecting the best of 300 noisy epochs on 74 val images inflated the scores by ~0.02–0.05. Detected when the cosine runs looked worse on the best epoch while being much more stable. Added the last-10 mean ± std as the main comparison metric.
 - **Experiment tracking:** results were first only printed. Added per-run configs, checkpoints, curves and a `summary.csv` with a consistent naming convention, so runs don't overwrite each other.
 - **Cluster workflow:** slow `git clone` from compute nodes (clone from a login node instead), and the VSCode notebook kernel running on the login node instead of the GPU node (fixed with a direct SSH connection to the compute node).
 - **Deprecated PyTorch functions:** `nn.init.kaiming_normal` → `kaiming_normal_`, `F.upsample` → `F.interpolate` (same behavior).
@@ -323,7 +425,9 @@ ARV   [ 2  1  0  0  5]
 ## 10. Limitations
 
 - **No independent test set:** the reported segmentation Dice is computed on the validation set that is also used to select the best epoch, so it is slightly optimistic.
-- **Single seed per configuration:** given the ~0.02–0.05 run-to-run variation, rankings within that margin are not conclusive. Reporting mean ± std over several seeds would be more rigorous.
+- **Single seed per configuration:** given the ~0.02–0.05 run-to-run variation, rankings within that margin are not conclusive. Reporting mean ± std over several seeds would be more rigorous. The last-10 mean reduces, but does not remove, this noise.
+- **Hausdorff distances in pixels:** the pixel size is not in the PNGs and varies between patients, so HD / HD95 are not in mm and not comparable with the ACDC challenge. Slices where a class is missed are excluded from the HD mean and reported separately.
+- **Post-processing evaluated on the val set used for model selection:** the rules and the 20% ratio were fixed a priori to limit this bias, but the reported gains remain val gains.
 - **2D pooled Dice:** Dice is computed over all 2D slices pooled together, not per 3D volume and per cardiac phase (ED / ES) as in the ACDC challenge, so the numbers are not directly comparable with the challenge leaderboard.
 - **Classification validated on 13 patients only:** one patient = 7.7% accuracy, and selecting the best of 50 noisy epochs favours lucky ones. Cross-validation by patient would be more reliable.
 - **Segmentation model already saw some classification patients:** it was trained on the GT of `train/Img` (12 of the 66 labeled patients). It never saw their diagnosis (no label leakage), but its masks, and therefore their features, are likely slightly better for these patients.
@@ -340,13 +444,88 @@ ARV   [ 2  1  0  0  5]
 - [x] Task 2, approach A: transfer learning of the segmentation encoder (single slice and ED + ES): implemented, near chance level.
 - [x] Task 2, approach B: clinical features from the predicted masks + classifiers, 5-fold CV: **83%**.
 - [ ] Optional approach B improvements: maximum myocardium thickness feature (for HCM), segmental contraction features (for MINF vs DCM).
-- [ ] Hausdorff distance as a second segmentation metric.
+- [x] IoU, Hausdorff distance (HD) and HD95 as additional segmentation metrics.
+- [x] Anatomical post-processing with ablation: final rule `heart_size` (HD −0.4 to −1.0 px, Dice unchanged).
 - [ ] Optional: stronger weight decay (1e-3, 1e-2), widths `base_channels` 16 and 64, several seeds for the final configurations.
 - [ ] Optional: UNet with a pretrained ResNet encoder.
 
 ---
 
-## 12. References
+## 12. Ideas backlog (Task 1)
+
+Current focus: **supervised training first**, then semi-supervised.
+Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a correction or clarification. Priority: 1 = do first.
+
+### A. Supervised training: model and training choices
+
+| Idea | Verdict | Why | Priority |
+|---|---|---|---|
+| Architecture variations (width 16/32/64, depth, dropout in UNetPaper) | ✅ | Capacity was the biggest gain so far (0.66 → 0.86). | 1 |
+| **Anatomical post-processing** (fill holes inside LV, keep the largest connected component per class, remove RV/Myo islands far from the heart) | ✅ (done) | Final rule `heart_size`: HD −0.4 to −1.0 px, Dice unchanged. Per-class largest component damages the Myo; hole filling has no effect with augmentation. See section 6. | – |
+| **LR scheduler** (cosine annealing) | ✅ (done) | Much more stable end of training (std ±0.001–0.002); small gain for SGD, none for AdamW. | – |
+| **Dice per class plotted per epoch** (keep the mean too) | ✅ | Trivial: already saved in the `.npz`. Shows which class is learned when (e.g. the "steps" in the Dice-loss run). | 1 |
+| **Understand loss spikes** (e.g. `UNetPaper32_DiceLoss_Adam_lr0.001_ep300`) | ✅ | Likely causes: constant lr with Adam, small batches where a class is absent (unstable Dice gradient), BatchNorm statistics with batch 16. Log the gradient norm; try gradient clipping and a scheduler. | 2 |
+| **ROI cropping / zoom on the heart** | ✅ | Classic ACDC trick against class imbalance: the heart is a small part of the image. Simple version: crop around the heart predicted by a first model (two-stage). A fixed center crop is risky if the heart is not centered. | 2 |
+| Class imbalance in the loss (class-weighted CE, focal loss) | ✅ | Background already excluded from the Dice loss and the metric. Weighting CE is a one-line change; effect likely small given current results. | 3 |
+| Exclude background | ✅ (done) | Already done in `DiceLoss` and in the reported Dice. CE must keep BG (it is a real class to predict). | – |
+| **Label smoothing** | ✅ | Easy regularizer (targets 0.9 / 0.033 instead of 1 / 0): better calibrated confidences, useful later for pseudo-label thresholds. Small expected gain on Dice. Needs adding to the custom CE. | 3 |
+| SGD and SGD + Nesterov with lr 1e-3, 1e-2, 1e-1 | ✅ (done) | At lr 1e-1, SGD matches AdamW; Nesterov has no consistent effect. | – |
+| **Last-10 mean ± std** as comparison metric | ✅ (done) | The best epoch overestimates by ~0.02–0.05. | – |
+| Upsampling types (transposed conv, bilinear + conv, nearest + conv, max-unpooling "bed of nails") | ✅ | Easy to test in `_Up`. Transposed conv can create checkerboard artifacts. Moderate expected effect. | 3 |
+| UNet with a ResNet encoder (pretrained) | ✅ | Pretrained vs from-scratch encoder, relevant with 204 labeled images. Library first (`segmentation_models_pytorch`), own version later. Weights downloaded from a login node. | 2 |
+| Other architectures (allowed by the teacher, if we experiment) | ✅ | Only with a clear question to answer (e.g. attention, residual blocks), not copy-paste. | 4 |
+| Losses (CCE, Dice, CCE + Dice) | ✅ (done) | Effect within noise once the model is large enough. | – |
+| Random search for hyperparameters | ➖ | Useful on 2–3 parameters (lr, weight decay, width) with short runs. Risk: **overfitting the val set** (only 8 scans / 4 patients). | 4 |
+| Grid search | ➖ | Too expensive (each run = minutes × number of combinations) for a small gain. | 5 |
+| Softmax temperature T as **post-processing** | ⚠️ | **T does not change the argmax**, so the segmentation (and the Dice) is identical for any T. T is useful elsewhere: calibration, pseudo-label confidence thresholds, sharpening targets (T < 1) in consistency training. Move to section D. | – |
+| Monte Carlo dropout | ➖ | Gives an **uncertainty** estimate (several stochastic predictions), not better accuracy. Most useful in section D to choose reliable pseudo-labels. Needs dropout in UNetPaper. | 4 |
+| Temporal data | ⚠️ | Each patient has **only 2 frames (ED, ES)**, not a full cine sequence: little temporal modelling possible. A related, more promising idea: **2.5D input** (neighbouring slices as extra channels). | 3 |
+
+### B. Evaluation and analysis
+
+| Idea | Verdict | Why | Priority |
+|---|---|---|---|
+| **IoU, Hausdorff (HD) and HD95** on val | ✅ (done) | HD measures far-away errors that Dice misses; HD95 (95th percentile) is robust to a single outlier pixel. IoU = Dice / (2 − Dice), same ranking. Per class, per image, in pixels. Handle empty masks. **Shared code with the team.** | 1 |
+| Compute these every ~50 epochs | ✅ | HD is slower than Dice; every 50 epochs + on the final model is enough. | 2 |
+| Save image / GT / prediction to compare models | ✅ (done) | `save_all_predictions()` already does it. | – |
+| **Same seed for all comparisons** | ✅ | Yes: same seed, same split, same epochs, change one thing at a time. But `cudnn.benchmark=True` makes runs non-reproducible (~0.02–0.05 Dice), so for key results run **3 seeds** and report mean ± std. | 1 |
+| Re-check the data analysis | ✅ | Quick and needed for the report: pixel proportion per class, slices without heart (apex / base), intensity range per patient, patients per split, ED/ES per patient. | 2 |
+| State-of-the-art comparison (ACDC paper, nnU-Net) | ✅ | Needed for the report, and a source of ideas (nnU-Net: deep supervision, patch-based training, careful augmentation and post-processing). | 2 |
+
+### C. Efficiency (speed and memory)
+
+| Idea | Verdict | Why | Priority |
+|---|---|---|---|
+| **Mixed precision** (`torch.autocast`, bf16 on H100) | ✅ | ~2× less activation memory and faster, a few lines of code. Allows batch 64 on the current slice. Does not improve accuracy by itself. | 2 |
+| "Divide VRAM by 2" (Henri) | ⚠️ | To clarify with Henri. If it means half precision, it is the same as mixed precision above. | – |
+| Use 100% of the GPU | ⚠️ | We use a MIG slice (`1g.10gb` ≈ 1/7 of an H100). A full H100 is possible (`--gpus-per-node=h100:1`) but the queue is longer. **Data loading was 92% of the epoch**: first cache the dataset in RAM and use more CPU workers, otherwise a bigger GPU will mostly wait. | 3 |
+| Bigger batch size | ⚠️ | Batch 32 is the max on the slice (64 = out of memory). A larger batch is not automatically better (fewer updates, less regularizing noise). Compare 8 / 16 / 32. | 3 |
+
+### D. Semi-supervised (after the supervised phase)
+
+| Idea | Verdict | Why | Priority |
+|---|---|---|---|
+| Pseudo-labels, method 1: **iterative self-training** (add only unlabeled images above a confidence threshold, e.g. 95%, retrain, re-predict, repeat) | ✅ | Classic curriculum approach; addresses our finding that threshold 0.9 kept 99% of the pixels. Re-predict **every few epochs**, not every batch (too costly). | 1 |
+| Pseudo-labels, method 2: **online pseudo-labels with λ-weighted loss** | ✅ ⚠️ | Good (Lee, 2013). Correction: λ should weight the **pseudo-labeled** part (loss = L_labeled + λ · L_pseudo), not the labeled part. Addresses the 5:1 imbalance we observed. | 1 |
+| **Ramp-up** of λ (0 at the start, increasing over epochs) | ✅ | Prevents learning wrong pseudo-labels early, when the model is still poor. Standard with methods 2 and consistency. | 1 |
+| **Consistency regularization** (same prediction for two augmentations of the same unlabeled image) | ✅ | Mean Teacher / FixMatch family; usually stronger than plain pseudo-labeling. Henri works on spatial-transformation consistency: coordinate. | 2 |
+| **KL divergence** between the two predictions | ✅ | It is one way to write the consistency term above (KL or MSE between softmax outputs), not a separate method. | 2 |
+| Softmax temperature T | ✅ | Here it is useful: T < 1 **sharpens** the pseudo-targets, T > 1 softens them; also changes which pixels pass a confidence threshold. | 3 |
+| Self-supervised pre-training: inpainting, jigsaw ("casse-tête") | ✅ | Uses the 1004 unlabeled images to pre-train the encoder. Henri already works on inpainting: avoid duplicating, maybe take jigsaw. | 3 |
+| Pre-training by colorization | ⚠️ | The images are **grayscale**: there is no color to predict. Not applicable. | – |
+| Monte Carlo dropout for pseudo-label selection | ✅ | Keep only pixels where several stochastic predictions agree: more reliable than one softmax confidence. | 3 |
+
+### Suggested order for the supervised phase
+1. ~~Scheduler, SGD with proper lr~~ (done: no gain beyond noise; optimizer tuning stops here).
+2. ~~Shared metrics (Dice + IoU + HD + HD95)~~ (done). Dice-per-class curves still to plot.
+3. ~~Post-processing (no retraining)~~ (done: `heart_size`).
+4. Architecture variations (width 16 / 64) and ResNet encoder.
+5. ROI cropping, label smoothing, upsampling, batch size, mixed precision.
+6. 3 seeds for the final configurations.
+
+---
+
+## 13. References
 
 - O. Bernard et al., *Deep Learning Techniques for Automatic MRI Cardiac Multi-Structures Segmentation and Diagnosis: Is the Problem Solved?*, IEEE Transactions on Medical Imaging, 2018. (Official ACDC challenge paper.)
 - O. Ronneberger, P. Fischer, T. Brox, *U-Net: Convolutional Networks for Biomedical Image Segmentation*, MICCAI 2015.

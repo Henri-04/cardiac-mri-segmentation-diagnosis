@@ -3,12 +3,14 @@ import csv
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
-
 from . import metrics, plots, training
 
+# Suffix added to run_name in summary.csv for each post-processing mode
+PP_SUFFIX = {None: "", "all": "_pp", "largest": "_ppL", "fill": "_ppF", "heart": "_ppH",
+             "heart_fill": "_ppHF", "heart_size": "_ppHS"}
 
 def evaluate_model(config, summary_path="./results/summary.csv", data_root="./data",
-                   indices=(5, 20, 40, 60), save_figures=True):
+                   indices=(5, 20, 40, 60), save_figures=True, postprocess=None):
     # Reload the best checkpoint of a run, compute its val Dice per class, store it in summary.csv,
     # and save the predictions (4 displayed in the notebook + all val images as PNGs)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -25,11 +27,12 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         val_loader,
         training.get_loss(config["loss_name"]),
         device,
-        config["num_classes"]
+        config["num_classes"],
+        postprocess=postprocess
     )
 
     # Hausdorff distances (in pixels), on the same model and val set
-    hd_per_class, mean_hd, hd95_per_class, mean_hd95, missed = metrics.hausdorff(model, val_loader, device)
+    hd_per_class, mean_hd, hd95_per_class, mean_hd95, missed = metrics.hausdorff(model, val_loader, device, postprocess=postprocess)
 
     # Best epoch and last-10 mean read from the saved curves
     curves = np.load(f"./results/curves/{config['run_name']}.npz")
@@ -38,7 +41,7 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
 
     # One row per run: what was tested + the results
     row = {
-        "run_name": config["run_name"],
+        "run_name": config["run_name"] + PP_SUFFIX[postprocess],
         "model": config["model_name"],
         "base_channels": config.get("base_channels", "") if config["model_name"] == "UNetPaper" else "",
         "augment": config.get("augment", False),
@@ -70,6 +73,7 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         "hd_missed": sum(missed.values()),
         "pseudo_teacher": config.get("pseudo_teacher") or "",
         "pseudo_threshold": config.get("pseudo_threshold", "") if config.get("pseudo_teacher") else "",
+        "postprocess": postprocess or "",
     }
 
     # Read existing rows (if any), replace the row of this run, rewrite the file
@@ -77,14 +81,14 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
     if os.path.exists(summary_path):
         with open(summary_path, newline="") as f:
             rows = {r["run_name"]: r for r in csv.DictReader(f)}
-    rows[config["run_name"]] = row                       # Re-evaluating a run overwrites its row
+    rows[row["run_name"]] = row                          # Re-evaluating a run overwrites its row
 
     with open(summary_path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(row.keys()), restval="")
         writer.writeheader()
         writer.writerows(rows.values())
 
-    print(f"{config['run_name']} | best epoch {best_epoch} | Dice {mean_dice:.4f} | IoU {mean_iou:.4f} | "
+    print(f"{row['run_name']} | best epoch {best_epoch} | Dice {mean_dice:.4f} | IoU {mean_iou:.4f} | "
           f"HD {mean_hd:.2f} px | HD95 {mean_hd95:.2f} px | missed {sum(missed.values())}")
 
     if save_figures:

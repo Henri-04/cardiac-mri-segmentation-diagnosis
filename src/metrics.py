@@ -1,12 +1,13 @@
 import torch
 import numpy as np
 from scipy import ndimage
+from . import postprocessing
 
 # Class IDs in the masks (standard ACDC labels)
 CLASS_NAMES = {1: "RV", 2: "Myo", 3: "LV"}
 
 
-def evaluate(model, loader, loss_function, device, num_classes=4):
+def evaluate(model, loader, loss_function, device, num_classes=4, postprocess=None):
     model.eval()
 
     total_loss = 0.0
@@ -26,6 +27,8 @@ def evaluate(model, loader, loss_function, device, num_classes=4):
 
             # Hard predictions: one class per pixel
             preds = torch.argmax(outputs, dim=1)
+            if postprocess:
+                preds = postprocessing.postprocess_batch(preds, postprocess)     # Loss is unchanged: computed on raw outputs
 
             # Accumulate intersection and total for each class over the whole dataset
             for c in range(num_classes):
@@ -66,7 +69,7 @@ def _surface_distances(pred, gt):
     return np.concatenate([dist_to_gt[pred_border], dist_to_pred[gt_border]])
 
 
-def hausdorff(model, loader, device):
+def hausdorff(model, loader, device, postprocess=None):
     # Hausdorff distance (HD) and its 95th percentile (HD95) per class, in pixels
     # Computed per image and per class, then averaged over the images where it is defined
     model.eval()
@@ -77,6 +80,8 @@ def hausdorff(model, loader, device):
     with torch.no_grad():
         for imgs, masks in loader:
             preds = torch.argmax(model(imgs.to(device)), dim=1).cpu().numpy()   # (N, H, W)
+            if postprocess:
+                preds = postprocessing.postprocess_array(preds, postprocess)
             masks = masks.squeeze(1).numpy()                                    # (N, H, W)
 
             for pred, gt in zip(preds, masks):
