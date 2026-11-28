@@ -21,4 +21,12 @@ __pycache__/
 .DS_Store
 
 # Virtual environment
+<<<<<<< Updated upstream
 .venv/
+=======
+.venv/
+
+# Premier rendu: exported inference outputs
+*.png
+*.cfg
+>>>>>>> Stashed changes
