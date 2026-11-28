@@ -88,6 +88,7 @@ projet_cnn_mti865/
 ├── classification.ipynb    # Diagnosis (A): transfer learning of the encoder -> confusion matrix
 ├── diagnosis_features.ipynb# Diagnosis (B): features from predicted masks -> classifiers -> cross-validation
 ├── analysis.ipynb          # Last-10 metric for all runs, re-evaluation of all runs, post-processing ablation
+├── mnms2_domain_shift.ipynb# External validation of the best model on M&Ms-2 (run on Kaggle)
 └── results/                # Outputs (not in git)
     ├── configs/            # Full config of each segmentation run (.json)
     ├── models/             # Best checkpoint of each run (.pth), segmentation and classification
@@ -113,6 +114,11 @@ projet_cnn_mti865/
 - `mode` is `None` (raw), `"largest"`, `"fill"`, `"all"`, `"heart"`, `"heart_fill"` or `"heart_size"` (final rule). Each mode gets its own row in `summary.csv`, with a suffix (`_ppL`, `_ppF`, `_pp`, `_ppH`, `_ppHF`, `_ppHS`).
 
 Run names encode what varies, e.g. `UNetPaper32_CustomCCE_AdamW_lr0.001_ep100_wd0.0001_aug_pl0.9`.
+
+### External validation on M&Ms-2 (`mnms2_domain_shift.ipynb`, on Kaggle)
+1. Attach the M&Ms-2 dataset and the checkpoint of the best model (`.pth`) as notebook inputs.
+2. Run all cells: exploration (labels, orientation, voxel sizes), model loading, evaluation of the 360 patients (ED and ES), summary per vendor, phase and disease.
+3. Output: `/kaggle/working/mnms2_results.csv` (one row per patient and phase: intersection, total and Dice per class).
 
 ### Classification, approach A (`classification.ipynb`)
 1. Run the data cells (labels, patient split, ED/ES pairing check, paired datasets).
@@ -159,7 +165,7 @@ Order: components are removed first, then holes are filled. The rules are kept f
 
 ### Models
 - **UNet (baseline):** small UNet derived from the course template, 4 → 64 channels, one convolution per block, unpadded convolutions with bilinear resizing on the skips, dropout in the last encoder block. **60,604 parameters.** Input changed from RGB to grayscale (1 channel): the 3 RGB channels were identical copies.
-- **UNetPaper:** UNet from Ronneberger et al. (2015), adapted: `padding=1` (output size = input size, no resizing needed), BatchNorm after each convolution, width controlled by `base_channels` (`c → 16c`). With `base_channels=32`: **7,762,564 parameters**.
+- **UNetPaper:** UNet from Ronneberger et al. (2015), adapted: `padding=1` (output size = input size, no resizing needed), BatchNorm after each convolution, width controlled by `base_channels` (`c → 16c`). With `base_channels=32`: **7,762,564 parameters**. Widths 16 (1.9M parameters) and 64 (31.0M) were also tested (see section 6, "Width study").
 
 ### Augmentation (training set only)
 Random vertical / horizontal flips, brightness and contrast (image only), and affine transform (rotation ±20°, translation ±25 px, scale 0.8–1.2, shear ±10°), each with probability 0.5. Same geometric transform on image and mask: bilinear interpolation for the image, **nearest** for the mask (to keep discrete class IDs). Pixels coming from outside the image are filled with 0 (background), consistent with the black borders already present in ACDC slices.
@@ -198,6 +204,8 @@ RV / Myo / LV / Best = val Dice of the best epoch (saved checkpoint). **Last-10*
 | UNetPaper32 | Dice | Adam, 1e-3 | – | ✔ | – | 0.883 | 0.877 | 0.963 | 0.908 | 0.886 ± 0.013 |
 | UNetPaper32 | CCE + Dice | Adam, 1e-3 | – | ✔ | – | 0.872 | 0.872 | 0.956 | 0.900 | 0.868 ± 0.017 |
 | UNetPaper32 | CCE | **AdamW, 1e-3** | – | ✔ | – | 0.900 | 0.876 | 0.967 | **0.914** | **0.892 ± 0.008** |
+| UNetPaper16 | CCE | AdamW, 1e-3 | – | ✔ | – | 0.861 | 0.863 | 0.954 | 0.893 | 0.864 ± 0.007 |
+| UNetPaper64 | CCE | AdamW, 1e-3 | – | ✔ | – | 0.857 | 0.880 | 0.960 | 0.899 | 0.878 ± 0.014 |
 | UNetPaper32 | Dice | AdamW, 1e-3 | – | ✔ | – | 0.882 | 0.878 | 0.957 | 0.906 | 0.869 ± 0.021 |
 | UNetPaper32 | CCE + Dice | AdamW, 1e-3 | – | ✔ | – | 0.857 | 0.883 | 0.964 | 0.901 | 0.855 ± 0.019 |
 | UNetPaper32 | CCE | SGD, 1e-3 | – | ✔ | – | 0.264 | 0.230 | 0.804 | 0.433 | 0.365 ± 0.058 |
@@ -228,6 +236,27 @@ All runs: 300 epochs (pseudo-labeling: 100), batch size 16, seed 42. Weight deca
    - **The student overfits after ~60 epochs:** train loss ~0.003 while val loss rises (0.013 → 0.020).
    - **Pseudo-labels contain less heart than real masks** (97.9% BG vs ~95%), suggesting more slices with little heart in the unlabeled set, or under-segmentation by the teacher.
 11. **LV is the easiest class** (large, round, well contrasted); **RV and Myo** remain the hardest.
+12. **Capacity is saturated around width 32:** UNetPaper16 and UNetPaper64 are both slightly below UNetPaper32 (see "Width study" below).
+
+### Width study (UNetPaper + CCE + AdamW (wd 1e-4) + augmentation)
+
+Same settings as the reference, only `base_channels` changes.
+
+| | UNetPaper16 | **UNetPaper32 (reference)** | UNetPaper64 |
+|---|---|---|---|
+| Parameters | 1.9M | 7.8M | 31.0M |
+| **Last-10** | 0.864 ± 0.007 | **0.892 ± 0.008** | 0.878 ± 0.014 |
+| Best epoch (Dice) | 0.893 (ep 286) | **0.914** (ep 249) | 0.899 (ep 299) |
+| Dice RV / Myo / LV | 0.861 / 0.863 / 0.954 | 0.900 / 0.876 / 0.967 | 0.857 / 0.880 / 0.960 |
+| HD95 (px), raw | 4.91 | **4.66** | 5.14 |
+| Missed slices, raw | 17 | **5** | 14 |
+| With `heart_size`: Dice / HD / HD95 / missed | 0.895 / 5.81 / 4.21 / 13 | 0.914 / 5.84 / 4.39 / 6 | 0.899 / 6.03 / 4.54 / 13 |
+
+1. **Performance plateaus from width 16 upwards:** the 3 widths are within ~0.03 of each other, i.e. within run-to-run noise. Width 32 is the best compromise and stays the reference.
+2. **4× fewer parameters (16) cost only ~0.03 Dice**, with every class slightly lower and 3× more missed slices (17 vs 5). The **RV loses the most** (−0.04 Dice): the hardest class needs the most capacity.
+3. **4× more parameters (64) bring no gain:** with only 204 labeled images, the extra capacity is not usable. Width 64 is also less stable (last-10 std ±0.014 vs ±0.008).
+4. **Width 64 is not clearly undertrained** despite its best epoch at 299: its train loss (~0.006) matches the other widths, and its last epochs fluctuate between 0.85 and 0.90 without a clear upward trend.
+5. **Post-processing helps the weaker models more:** `heart_size` raises width 16 by +0.003 Dice and −0.7 px HD95 (missed 17 → 13), and fixes the Myo of width 64 (Myo HD95 3.45 → 1.84 px).
 
 ### Boundary metrics: IoU, HD, HD95 (raw predictions, best checkpoint)
 
@@ -280,6 +309,70 @@ Hole filling (`fill`, alone or combined) gave the same numbers as the rule witho
 5. **Post-processing cannot fix a weak model:** without augmentation, `heart_size` still increases missed slices (21 → 27), because that model predicts small real structures (often the RV on apical slices) detached from the heart. Lowering the threshold to fix this model would be tuning on val.
 6. **Lesson for anatomical rules:** they must respect the topology of each structure (the Myo is a ring, the RV can be detached from the LV+Myo blob), otherwise they remove correct pixels. Overall, post-processing improves **boundary quality**, not overlap: the Dice gain is ≤ 0.001 on the good models.
 7. **Caveat:** 4 val patients and a single seed per model. Differences of ±1 missed slice or ±0.3 px are within noise.
+
+### External validation (M&Ms-2)
+
+**Goal:** check whether the best supervised model (UNetPaper32 + CCE + AdamW + augmentation, trained on ACDC only) still works on data from other centres and scanners, without any retraining.
+
+**Dataset:** M&Ms-2 (Multi-Centre, Multi-Vendor & Multi-Disease), 360 patients with ground-truth masks of the short-axis ED and ES volumes (720 volumes). Vendors: Siemens 219, Philips 88, GE 53 patients. ACDC was acquired at a single centre (Dijon) on Siemens scanners.
+
+| Disease code (M&Ms-2) | Meaning | In ACDC? |
+|---|---|---|
+| NOR | Normal | ✔ |
+| HCM | Hypertrophic cardiomyopathy | ✔ |
+| LV | Dilated left ventricle | ≈ (DCM) |
+| RV | Dilated right ventricle | ≈ (ARV) |
+| ARR | Arrhythmogenesis | ✗ |
+| CIA | Inter-atrial communication | ✗ |
+| TRI | Tricuspid regurgitation | ✗ |
+| FALL | Tetralogy of Fallot (congenital) | ✗ |
+
+**Preprocessing, fixed a priori (not tuned on M&Ms-2):**
+- **Labels converted** to the ACDC convention: M&Ms uses 1 = LV, 3 = RV, i.e. LV and RV swapped (checked visually).
+- **Orientation kept as is** (no transposition).
+- **Intensities min-max scaled** to [0, 1] per volume, like the ACDC PNG export.
+- **Slices padded to a square, then resized to 256×256** (keeps the proportions of non-square images such as 256×208).
+- Raw predictions (no post-processing). Dice **pooled over all slices**, same definition as our ACDC val Dice.
+
+**Results**
+
+| | RV | Myo | LV | Mean | Volumes |
+|---|---|---|---|---|---|
+| ACDC val (reference) | 0.900 | 0.876 | 0.967 | **0.914** | 74 slices |
+| **M&Ms-2, all patients** | 0.630 | 0.662 | 0.845 | **0.712** | 720 |
+| M&Ms-2, ED | 0.659 | 0.633 | 0.863 | 0.719 | 360 |
+| M&Ms-2, ES | 0.582 | 0.690 | 0.812 | 0.694 | 360 |
+
+Per vendor, all patients vs normal (NOR) patients only:
+
+| Vendor | Mean Dice, all patients | Mean Dice, NOR only | RV / Myo / LV, NOR only |
+|---|---|---|---|
+| GE | 0.805 (106 volumes) | **0.837** (36) | 0.838 / 0.783 / 0.889 |
+| Philips | 0.817 (176) | **0.819** (70) | 0.831 / 0.740 / 0.887 |
+| Siemens | 0.667 (438) | **0.790** (44) | 0.772 / 0.728 / 0.870 |
+
+Per disease (all vendors, sorted):
+
+| Disease | RV | Myo | LV | Mean | Volumes |
+|---|---|---|---|---|---|
+| NOR | 0.809 | 0.744 | 0.881 | **0.811** | 150 |
+| HCM | 0.757 | 0.721 | 0.854 | 0.777 | 120 |
+| RV | 0.684 | 0.697 | 0.881 | 0.754 | 60 |
+| ARR | 0.681 | 0.698 | 0.877 | 0.752 | 70 |
+| CIA | 0.628 | 0.681 | 0.843 | 0.717 | 70 |
+| LV | 0.568 | 0.637 | 0.861 | 0.689 | 120 |
+| TRI | 0.566 | 0.637 | 0.841 | 0.681 | 60 |
+| FALL | 0.343 | 0.427 | 0.677 | **0.482** | 70 |
+
+Per-volume mean Dice: median 0.751, interquartile range 0.641–0.822, minimum 0.011. The 5 worst volumes are all tetralogy of Fallot (Siemens).
+
+**Main findings**
+1. **The model generalizes reasonably to normal hearts from other centres and vendors:** mean Dice 0.79–0.84 on NOR patients, i.e. a drop of ~0.08–0.12 compared with ACDC. The vendor itself matters little (GE, Philips and Siemens within 0.05 on NOR patients).
+2. **The large drop comes from pathologies absent from ACDC, not from the vendor.** Siemens first looked like the worst vendor (0.667), but it contains almost all the severe cases (all 35 FALL, 59 of 60 LV, 23 of 30 TRI patients). Vendor and disease are confounded; comparing vendors on NOR patients only removes this effect.
+3. **Congenital anatomy is the main failure:** tetralogy of Fallot drops to 0.48 (RV 0.34), because of a very abnormal anatomy (huge RV) never seen in training. Diseases close to ACDC groups (HCM, dilated RV) stay at 0.75–0.78.
+4. **LV is the most robust class** (0.845); **RV and Myo drop the most**, as they were already the hardest classes on ACDC. RV is worse at ES (0.582) than ED (0.659), when it is smallest.
+5. **The model is fairly robust to orientation:** on one patient, transposing the slices only cost 0.01–0.035 Dice, probably thanks to the flips and rotations of the augmentation.
+6. **Preprocessing matters under domain shift:** a first version (99th-percentile intensity clipping, direct resize of non-square images) gave 0.687 overall (Siemens 0.638). Visual inspection showed a saturated blood pool on Siemens images and stretched hearts; fixing both gave 0.712 (Siemens 0.667).
 
 ---
 
@@ -408,6 +501,7 @@ ARV   [ 2  1  0  0  5]
 ## 9. Difficulties encountered
 
 - **Collapse to background:** with the small UNet and 50 epochs, the model predicted background everywhere (val Dice = 0) while the CCE kept decreasing. The final CCE matched the loss of a predictor that only outputs class frequencies. Only ~650 optimizer steps had been done (204 images / batch 16 = 13 steps per epoch). Fixed by training longer (300 epochs), then by a larger model.
+- **Early collapse at the start of training:** UNetPaper16 and UNetPaper64 predicted only background for the first epochs (val Dice ~0 for epochs 4–17 and 1–13), then recovered. Same phenomenon as above, but transient with 300 epochs.
 - **Non-reproducibility on GPU:** even with a fixed seed, some CUDA operations (e.g. bilinear upsampling backward) are non-deterministic. We chose speed (`cudnn.benchmark = True`), so two runs with the same seed can differ by **~0.02–0.05 in val Dice**. Differences smaller than that are treated as noise.
 - **Val loss more sensitive than train loss:** small weight differences are amplified in `eval()` mode, where BatchNorm uses its running statistics.
 - **Slow training despite the GPU:** data loading took **92%** of each epoch. Mitigated with `num_workers=4`.
@@ -418,6 +512,8 @@ ARV   [ 2  1  0  0  5]
 - **Deprecated PyTorch functions:** `nn.init.kaiming_normal` → `kaiming_normal_`, `F.upsample` → `F.interpolate` (same behavior).
 - **Pseudo-label encoding:** real masks use gray levels `0, 85, 170, 255`, where 255 already means LV. Pseudo-labels needed a fifth value for "ignore", so they are stored as raw IDs `0–3` + `255` and decoded differently.
 - **Missing diagnosis labels for `val/`:** the classification validation set was first empty. Solved by splitting the 66 labeled `train/` patients by patient.
+- **Preprocessing for the external validation (M&Ms-2):** different label convention (LV and RV swapped), NIfTI volumes of various sizes and resolutions, and a first intensity normalization (99th percentile) that saturated the blood pool on Siemens images. Found by inspecting the worst volumes visually, not from the Dice; fixed with min-max scaling and padding to a square before resizing.
+- **No GPU on Kaggle without phone verification:** the M&Ms-2 evaluation ran on CPU (inference only, ~10 minutes for 720 volumes).
 - **Transfer learning of the encoder failed for diagnosis** (approach A, 5 runs near chance level): the frozen encoder underfits, the fine-tuned one memorizes the 53 training patients, and ED + ES inputs did not help. Analysed and solved with approach B.
 
 ---
@@ -428,6 +524,7 @@ ARV   [ 2  1  0  0  5]
 - **Single seed per configuration:** given the ~0.02–0.05 run-to-run variation, rankings within that margin are not conclusive. Reporting mean ± std over several seeds would be more rigorous. The last-10 mean reduces, but does not remove, this noise.
 - **Hausdorff distances in pixels:** the pixel size is not in the PNGs and varies between patients, so HD / HD95 are not in mm and not comparable with the ACDC challenge. Slices where a class is missed are excluded from the HD mean and reported separately.
 - **Post-processing evaluated on the val set used for model selection:** the rules and the 20% ratio were fixed a priori to limit this bias, but the reported gains remain val gains.
+- **External validation (M&Ms-2) is approximate:** the exact preprocessing of the ACDC PNGs is unknown, so it is only approximated (min-max scaling, padding, resize to 256×256). M&Ms-2 short-axis masks were re-segmented with the help of long-axis views, so part of the drop may come from different annotation protocols. Evaluated with a single model and seed, without post-processing.
 - **2D pooled Dice:** Dice is computed over all 2D slices pooled together, not per 3D volume and per cardiac phase (ED / ES) as in the ACDC challenge, so the numbers are not directly comparable with the challenge leaderboard.
 - **Classification validated on 13 patients only:** one patient = 7.7% accuracy, and selecting the best of 50 noisy epochs favours lucky ones. Cross-validation by patient would be more reliable.
 - **Segmentation model already saw some classification patients:** it was trained on the GT of `train/Img` (12 of the 66 labeled patients). It never saw their diagnosis (no label leakage), but its masks, and therefore their features, are likely slightly better for these patients.
@@ -446,7 +543,10 @@ ARV   [ 2  1  0  0  5]
 - [ ] Optional approach B improvements: maximum myocardium thickness feature (for HCM), segmental contraction features (for MINF vs DCM).
 - [x] IoU, Hausdorff distance (HD) and HD95 as additional segmentation metrics.
 - [x] Anatomical post-processing with ablation: final rule `heart_size` (HD −0.4 to −1.0 px, Dice unchanged).
-- [ ] Optional: stronger weight decay (1e-3, 1e-2), widths `base_channels` 16 and 64, several seeds for the final configurations.
+- [x] External validation on M&Ms-2 (360 patients): Dice 0.712 overall, 0.79–0.84 on normal hearts.
+- [ ] Optional: M&Ms-2 evaluation with `heart_size` post-processing and with HD95; segmentation of FALL patients as a known failure case.
+- [x] Widths `base_channels` 16 and 64: plateau, width 32 kept.
+- [ ] Optional: stronger weight decay (1e-3, 1e-2), several seeds for the final configurations.
 - [ ] Optional: UNet with a pretrained ResNet encoder.
 
 ---
@@ -460,7 +560,7 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 
 | Idea | Verdict | Why | Priority |
 |---|---|---|---|
-| Architecture variations (width 16/32/64, depth, dropout in UNetPaper) | ✅ | Capacity was the biggest gain so far (0.66 → 0.86). | 1 |
+| Architecture variations (width 16/32/64, depth, dropout in UNetPaper) | ✅ (widths done) | Widths 16 and 64 tested: plateau, width 32 kept (see section 6). Depth and dropout not tested. | – |
 | **Anatomical post-processing** (fill holes inside LV, keep the largest connected component per class, remove RV/Myo islands far from the heart) | ✅ (done) | Final rule `heart_size`: HD −0.4 to −1.0 px, Dice unchanged. Per-class largest component damages the Myo; hole filling has no effect with augmentation. See section 6. | – |
 | **LR scheduler** (cosine annealing) | ✅ (done) | Much more stable end of training (std ±0.001–0.002); small gain for SGD, none for AdamW. | – |
 | **Dice per class plotted per epoch** (keep the mean too) | ✅ | Trivial: already saved in the `.npz`. Shows which class is learned when (e.g. the "steps" in the Dice-loss run). | 1 |
@@ -519,7 +619,7 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 1. ~~Scheduler, SGD with proper lr~~ (done: no gain beyond noise; optimizer tuning stops here).
 2. ~~Shared metrics (Dice + IoU + HD + HD95)~~ (done). Dice-per-class curves still to plot.
 3. ~~Post-processing (no retraining)~~ (done: `heart_size`).
-4. Architecture variations (width 16 / 64) and ResNet encoder.
+4. ~~Architecture variations (width 16 / 64)~~ (done: plateau, width 32 kept). ResNet encoder still to test.
 5. ROI cropping, label smoothing, upsampling, batch size, mixed precision.
 6. 3 seeds for the final configurations.
 
@@ -532,3 +632,4 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 - F. Isensee et al., *Automatic Cardiac Disease Assessment on cine-MRI via Time-Series Segmentation and Domain Specific Features*, STACOM 2017.
 - M. Khened, V. A. Kollerathu, G. Krishnamurthi, *Fully Convolutional Multi-scale Residual DenseNets for Cardiac Segmentation and Automated Cardiac Diagnosis using Ensemble of Classifiers*, Medical Image Analysis, 2019.
 - ACDC challenge website (dataset and group definitions): https://www.creatis.insa-lyon.fr/Challenge/acdc/
+- C. Martín-Isla et al., *Deep Learning Segmentation of the Right Ventricle in Cardiac MRI: The M&Ms-2 Challenge*, IEEE Journal of Biomedical and Health Informatics, 2023. (M&Ms-2 dataset used for the external validation.)
