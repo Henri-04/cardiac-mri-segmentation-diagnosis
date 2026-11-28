@@ -2,12 +2,13 @@ import os
 import matplotlib.pyplot as plt
 import torch
 
-def plot_curves(train_losses, val_losses, val_dices, run_name, save_dir="./results/plots", ref_losses=None):
+def plot_curves(train_losses, val_losses, val_dices, run_name, save_dir="./results/plots", ref_losses=None, val_ious=None):
 
     os.makedirs(save_dir, exist_ok=True)
     epochs = range(1, len(train_losses) + 1)  # Epochs start at 1, not 0
 
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+    ncols = 3 if val_ious is not None else 2
+    fig, axes = plt.subplots(1, ncols, figsize=(6 * ncols, 4))
 
     # ---------------- Left: train & val loss ---------------- #
     axes[0].plot(epochs, train_losses, label="Train loss", color="red")
@@ -20,7 +21,7 @@ def plot_curves(train_losses, val_losses, val_dices, run_name, save_dir="./resul
     axes[0].set_ylabel("Loss")
     axes[0].legend()
 
-    # ---------------- Right: val Dice ---------------- #
+    # ---------------- Middle: val Dice ---------------- #
     best_epoch = max(epochs, key=lambda e: val_dices[e - 1])  # Epoch with the highest val Dice
     axes[1].plot(epochs, val_dices, label="Val Dice (mean RV, Myo, LV)", color="blue")
     axes[1].axvline(best_epoch, linestyle="--", color="gray",
@@ -30,6 +31,18 @@ def plot_curves(train_losses, val_losses, val_dices, run_name, save_dir="./resul
     axes[1].set_ylabel("Dice")
     axes[1].set_ylim(0, 1)  # Dice is always between 0 and 1
     axes[1].legend()
+
+    # ---------------- Right (optional): val IoU ---------------- #
+    if val_ious is not None:
+        best_iou_epoch = max(epochs, key=lambda e: val_ious[e - 1])
+        axes[2].plot(epochs, val_ious, label="Val IoU (mean RV, Myo, LV)", color="purple")
+        axes[2].axvline(best_iou_epoch, linestyle="--", color="gray",
+                        label=f"Best epoch {best_iou_epoch} ({val_ious[best_iou_epoch - 1]:.3f})")
+        axes[2].set_title("Validation IoU")
+        axes[2].set_xlabel("Epoch")
+        axes[2].set_ylabel("IoU")
+        axes[2].set_ylim(0, 1)  # IoU is always between 0 and 1
+        axes[2].legend()
 
     fig.suptitle(run_name)
     fig.tight_layout()
