@@ -40,7 +40,7 @@ The `data/` and `results/` folders are kept in git as empty structures (`.gitkee
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install ipykernel torch torchvision matplotlib numpy scikit-learn
+pip install ipykernel torch torchvision matplotlib numpy scipy scikit-learn segmentation-models-pytorch
 ```
 
 ### Alliance cluster (Fir)
@@ -60,7 +60,9 @@ pip install ipykernel torch torchvision matplotlib numpy scikit-learn
 5. Python environment: `~/envs/mti865` (kernel "mti865" in VSCode). Install packages **from a login node**:
    ```bash
    source ~/envs/mti865/bin/activate
-   pip install scikit-learn
+   pip install scipy scikit-learn segmentation-models-pytorch
+   # ImageNet weights of the ResNet encoder, cached in the home folder (compute nodes have no internet)
+   python -c "import segmentation_models_pytorch as smp; smp.Unet('resnet34', encoder_weights='imagenet')"
    ```
 
 ---
@@ -76,7 +78,7 @@ projet_cnn_mti865/
 │   ├── losses.py           # CategoricalCrossEntropy, DiceLoss, CCEDiceLoss (written by hand, support ignore_index)
 │   ├── metrics.py          # evaluate(): loss + Dice + IoU per class; hausdorff(): HD, HD95, missed slices
 │   ├── postprocessing.py   # Anatomical post-processing rules (connected components, hole filling), selected by mode
-│   ├── training.py         # Config -> loss, optimizer, scheduler, model, datasets; run_Training(), find_max_batch()
+│   ├── training.py         # Config -> loss, optimizer, scheduler, model (UNet, UNetPaper, ResNetUNet), datasets; run_Training(), find_max_batch()
 │   ├── evaluation.py       # evaluate_model(): reload a checkpoint, all metrics (+ post-processing), row in summary.csv
 │   ├── pseudo_labeling.py  # generate_pseudo_labels(): teacher predictions + confidence threshold
 │   ├── classification.py   # Labels / phases loading, patient split, slice and ED+ES datasets, UNetClassifier
@@ -113,7 +115,7 @@ projet_cnn_mti865/
 - `evaluation.evaluate_model(config, save_figures=False, postprocess=mode)` re-evaluates a saved run without retraining.
 - `mode` is `None` (raw), `"largest"`, `"fill"`, `"all"`, `"heart"`, `"heart_fill"` or `"heart_size"` (final rule). Each mode gets its own row in `summary.csv`, with a suffix (`_ppL`, `_ppF`, `_pp`, `_ppH`, `_ppHF`, `_ppHS`).
 
-Run names encode what varies, e.g. `UNetPaper32_CustomCCE_AdamW_lr0.001_ep100_wd0.0001_aug_pl0.9`.
+Run names encode what varies, e.g. `UNetPaper32_CustomCCE_AdamW_lr0.001_ep100_wd0.0001_aug_pl0.9` or `resnet34UNet_imagenet_CustomCCE_AdamW_lr0.001_ep300_wd0.0001_aug` (`model_name = "ResNetUNet"`, with `encoder_name` and `encoder_weights` = `"imagenet"` or `None` for from scratch).
 
 ### External validation on M&Ms-2 (`mnms2_domain_shift.ipynb`, on Kaggle)
 1. Attach the M&Ms-2 dataset and the checkpoint of the best model (`.pth`) as notebook inputs.
@@ -166,6 +168,9 @@ Order: components are removed first, then holes are filled. The rules are kept f
 ### Models
 - **UNet (baseline):** small UNet derived from the course template, 4 → 64 channels, one convolution per block, unpadded convolutions with bilinear resizing on the skips, dropout in the last encoder block. **60,604 parameters.** Input changed from RGB to grayscale (1 channel): the 3 RGB channels were identical copies.
 - **UNetPaper:** UNet from Ronneberger et al. (2015), adapted: `padding=1` (output size = input size, no resizing needed), BatchNorm after each convolution, width controlled by `base_channels` (`c → 16c`). With `base_channels=32`: **7,762,564 parameters**. Widths 16 (1.9M parameters) and 64 (31.0M) were also tested (see section 6, "Width study").
+- **ResNetUNet:** UNet decoder on a **ResNet34 encoder**, from `segmentation_models_pytorch` (`smp.Unet`), 1 input channel, 4 output classes (raw logits). **24,430,532 parameters.** Two versions, same everything else:
+  - **ImageNet-pretrained encoder** (`encoder_weights="imagenet"`): with 1 input channel, smp sums the 3 RGB filters of the first convolution. Inputs stay in [0, 1], not normalized with ImageNet statistics (BatchNorm adapts during fine-tuning).
+  - **From scratch** (`encoder_weights=None`): isolates the effect of pretraining from the effect of the architecture.
 
 ### Augmentation (training set only)
 Random vertical / horizontal flips, brightness and contrast (image only), and affine transform (rotation ±20°, translation ±25 px, scale 0.8–1.2, shear ±10°), each with probability 0.5. Same geometric transform on image and mask: bilinear interpolation for the image, **nearest** for the mask (to keep discrete class IDs). Pixels coming from outside the image are filled with 0 (background), consistent with the black borders already present in ACDC slices.
@@ -206,6 +211,8 @@ RV / Myo / LV / Best = val Dice of the best epoch (saved checkpoint). **Last-10*
 | UNetPaper32 | CCE | **AdamW, 1e-3** | – | ✔ | – | 0.900 | 0.876 | 0.967 | **0.914** | **0.892 ± 0.008** |
 | UNetPaper16 | CCE | AdamW, 1e-3 | – | ✔ | – | 0.861 | 0.863 | 0.954 | 0.893 | 0.864 ± 0.007 |
 | UNetPaper64 | CCE | AdamW, 1e-3 | – | ✔ | – | 0.857 | 0.880 | 0.960 | 0.899 | 0.878 ± 0.014 |
+| ResNet34-UNet, scratch (24.4M) | CCE | AdamW, 1e-3 | – | ✔ | – | 0.870 | 0.861 | 0.959 | 0.897 | 0.879 ± 0.012 |
+| ResNet34-UNet, ImageNet (24.4M) | CCE | AdamW, 1e-3 | – | ✔ | – | 0.884 | 0.866 | 0.963 | 0.905 | 0.876 ± 0.015 |
 | UNetPaper32 | Dice | AdamW, 1e-3 | – | ✔ | – | 0.882 | 0.878 | 0.957 | 0.906 | 0.869 ± 0.021 |
 | UNetPaper32 | CCE + Dice | AdamW, 1e-3 | – | ✔ | – | 0.857 | 0.883 | 0.964 | 0.901 | 0.855 ± 0.019 |
 | UNetPaper32 | CCE | SGD, 1e-3 | – | ✔ | – | 0.264 | 0.230 | 0.804 | 0.433 | 0.365 ± 0.058 |
@@ -237,6 +244,7 @@ All runs: 300 epochs (pseudo-labeling: 100), batch size 16, seed 42. Weight deca
    - **Pseudo-labels contain less heart than real masks** (97.9% BG vs ~95%), suggesting more slices with little heart in the unlabeled set, or under-segmentation by the teacher.
 11. **LV is the easiest class** (large, round, well contrasted); **RV and Myo** remain the hardest.
 12. **Capacity is saturated around width 32:** UNetPaper16 and UNetPaper64 are both slightly below UNetPaper32 (see "Width study" below).
+13. **A ResNet34 encoder, pretrained or not, does not beat UNetPaper32** (see "ResNet encoder" below).
 
 ### Width study (UNetPaper + CCE + AdamW (wd 1e-4) + augmentation)
 
@@ -257,6 +265,27 @@ Same settings as the reference, only `base_channels` changes.
 3. **4× more parameters (64) bring no gain:** with only 204 labeled images, the extra capacity is not usable. Width 64 is also less stable (last-10 std ±0.014 vs ±0.008).
 4. **Width 64 is not clearly undertrained** despite its best epoch at 299: its train loss (~0.006) matches the other widths, and its last epochs fluctuate between 0.85 and 0.90 without a clear upward trend.
 5. **Post-processing helps the weaker models more:** `heart_size` raises width 16 by +0.003 Dice and −0.7 px HD95 (missed 17 → 13), and fixes the Myo of width 64 (Myo HD95 3.45 → 1.84 px).
+
+### ResNet encoder: pretrained vs from scratch (CCE + AdamW (wd 1e-4) + augmentation)
+
+Same settings as the reference; only the model changes.
+
+| | **UNetPaper32 (reference)** | ResNet34-UNet, scratch | ResNet34-UNet, ImageNet |
+|---|---|---|---|
+| Parameters | 7.8M | 24.4M | 24.4M |
+| **Last-10** | **0.892 ± 0.008** | 0.879 ± 0.012 | 0.876 ± 0.015 |
+| Best epoch (Dice) | **0.914** (ep 249) | 0.897 (ep 266) | 0.905 (ep 189) |
+| Dice RV / Myo / LV | 0.900 / 0.876 / 0.967 | 0.870 / 0.861 / 0.959 | 0.884 / 0.866 / 0.963 |
+| HD / HD95 (px), raw | 6.32 / 4.66 | 7.29 / 4.85 | 5.49 / **4.00** |
+| Missed slices, raw | **5** | 15 | 14 |
+| With `heart_size`: Dice / HD95 | 0.914 / 4.39 | 0.897 / 4.87 | 0.906 / **3.83** |
+| Mean val Dice, epochs 11–20 | – | 0.21 (collapse on epochs 1–14) | **0.59** (no collapse) |
+
+1. **Pretraining has no effect on the final Dice:** last-10 0.876 (ImageNet) vs 0.879 (scratch). The +0.008 on the best epoch is within noise.
+2. **Pretraining clearly speeds up the start of training:** from scratch, the model predicts only background for 14 epochs (the same early collapse as UNetPaper16 and 64); pretrained, it learns from epoch 2. Both reach ~0.78–0.80 by epoch 50, so the advantage disappears over 300 epochs.
+3. **Pretraining may give sharper contours:** HD95 4.00 px vs 4.85 px (scratch), the lowest of all models, with slightly better RV and Myo Dice. With a single seed and a 0.85 px gap, this is a lead, not a conclusion. Both ResNet versions miss more slices than the reference (14–15 vs 5).
+4. **The ResNet architecture itself brings nothing:** from scratch, it is slightly below UNetPaper32 (0.879 vs 0.892) with 3× more parameters, and less stable (last-10 std ±0.012–0.015 vs ±0.008). This confirms the width study: with 204 labeled images, more capacity does not help.
+5. **Conclusion:** ImageNet features (natural RGB photos) mainly help convergence speed on grayscale MRI, not final accuracy. This is consistent with the literature, where UNets trained from scratch (e.g. nnU-Net) remain among the best methods on ACDC. **UNetPaper32 stays the reference model.**
 
 ### Boundary metrics: IoU, HD, HD95 (raw predictions, best checkpoint)
 
@@ -501,7 +530,7 @@ ARV   [ 2  1  0  0  5]
 ## 9. Difficulties encountered
 
 - **Collapse to background:** with the small UNet and 50 epochs, the model predicted background everywhere (val Dice = 0) while the CCE kept decreasing. The final CCE matched the loss of a predictor that only outputs class frequencies. Only ~650 optimizer steps had been done (204 images / batch 16 = 13 steps per epoch). Fixed by training longer (300 epochs), then by a larger model.
-- **Early collapse at the start of training:** UNetPaper16 and UNetPaper64 predicted only background for the first epochs (val Dice ~0 for epochs 4–17 and 1–13), then recovered. Same phenomenon as above, but transient with 300 epochs.
+- **Early collapse at the start of training:** UNetPaper16, UNetPaper64 and the from-scratch ResNet34-UNet predicted only background for the first epochs (val Dice ~0 for epochs 4–17, 1–13 and 1–14), then recovered. Same phenomenon as above, but transient with 300 epochs. The ImageNet-pretrained encoder avoided it.
 - **Non-reproducibility on GPU:** even with a fixed seed, some CUDA operations (e.g. bilinear upsampling backward) are non-deterministic. We chose speed (`cudnn.benchmark = True`), so two runs with the same seed can differ by **~0.02–0.05 in val Dice**. Differences smaller than that are treated as noise.
 - **Val loss more sensitive than train loss:** small weight differences are amplified in `eval()` mode, where BatchNorm uses its running statistics.
 - **Slow training despite the GPU:** data loading took **92%** of each epoch. Mitigated with `num_workers=4`.
@@ -547,7 +576,8 @@ ARV   [ 2  1  0  0  5]
 - [ ] Optional: M&Ms-2 evaluation with `heart_size` post-processing and with HD95; segmentation of FALL patients as a known failure case.
 - [x] Widths `base_channels` 16 and 64: plateau, width 32 kept.
 - [ ] Optional: stronger weight decay (1e-3, 1e-2), several seeds for the final configurations.
-- [ ] Optional: UNet with a pretrained ResNet encoder.
+- [x] UNet with a ResNet34 encoder, ImageNet-pretrained and from scratch: no gain over UNetPaper32; pretraining only speeds up the start of training.
+- [ ] Optional: compare the pretrained and from-scratch ResNet34-UNet on M&Ms-2 (robustness to new scanners).
 
 ---
 
@@ -572,7 +602,7 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 | SGD and SGD + Nesterov with lr 1e-3, 1e-2, 1e-1 | ✅ (done) | At lr 1e-1, SGD matches AdamW; Nesterov has no consistent effect. | – |
 | **Last-10 mean ± std** as comparison metric | ✅ (done) | The best epoch overestimates by ~0.02–0.05. | – |
 | Upsampling types (transposed conv, bilinear + conv, nearest + conv, max-unpooling "bed of nails") | ✅ | Easy to test in `_Up`. Transposed conv can create checkerboard artifacts. Moderate expected effect. | 3 |
-| UNet with a ResNet encoder (pretrained) | ✅ | Pretrained vs from-scratch encoder, relevant with 204 labeled images. Library first (`segmentation_models_pytorch`), own version later. Weights downloaded from a login node. | 2 |
+| UNet with a ResNet encoder (pretrained) | ✅ (done) | ResNet34-UNet, ImageNet vs scratch: no Dice gain over UNetPaper32 (last-10 0.876 / 0.879 vs 0.892); pretraining avoids the early collapse and may sharpen contours (HD95 4.00 px). See section 6. | – |
 | Other architectures (allowed by the teacher, if we experiment) | ✅ | Only with a clear question to answer (e.g. attention, residual blocks), not copy-paste. | 4 |
 | Losses (CCE, Dice, CCE + Dice) | ✅ (done) | Effect within noise once the model is large enough. | – |
 | Random search for hyperparameters | ➖ | Useful on 2–3 parameters (lr, weight decay, width) with short runs. Risk: **overfitting the val set** (only 8 scans / 4 patients). | 4 |
@@ -619,7 +649,7 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 1. ~~Scheduler, SGD with proper lr~~ (done: no gain beyond noise; optimizer tuning stops here).
 2. ~~Shared metrics (Dice + IoU + HD + HD95)~~ (done). Dice-per-class curves still to plot.
 3. ~~Post-processing (no retraining)~~ (done: `heart_size`).
-4. ~~Architecture variations (width 16 / 64)~~ (done: plateau, width 32 kept). ResNet encoder still to test.
+4. ~~Architecture variations (width 16 / 64) and ResNet encoder~~ (done: no gain, UNetPaper32 kept).
 5. ROI cropping, label smoothing, upsampling, batch size, mixed precision.
 6. 3 seeds for the final configurations.
 
@@ -630,6 +660,9 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 - O. Bernard et al., *Deep Learning Techniques for Automatic MRI Cardiac Multi-Structures Segmentation and Diagnosis: Is the Problem Solved?*, IEEE Transactions on Medical Imaging, 2018. (Official ACDC challenge paper.)
 - O. Ronneberger, P. Fischer, T. Brox, *U-Net: Convolutional Networks for Biomedical Image Segmentation*, MICCAI 2015.
 - F. Isensee et al., *Automatic Cardiac Disease Assessment on cine-MRI via Time-Series Segmentation and Domain Specific Features*, STACOM 2017.
+- F. Isensee et al., *nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation*, Nature Methods, 2021.
+- K. He, X. Zhang, S. Ren, J. Sun, *Deep Residual Learning for Image Recognition*, CVPR 2016. (ResNet.)
+- P. Iakubovskii, *Segmentation Models Pytorch*, GitHub, 2019: https://github.com/qubvel/segmentation_models.pytorch
 - M. Khened, V. A. Kollerathu, G. Krishnamurthi, *Fully Convolutional Multi-scale Residual DenseNets for Cardiac Segmentation and Automated Cardiac Diagnosis using Ensemble of Classifiers*, Medical Image Analysis, 2019.
 - ACDC challenge website (dataset and group definitions): https://www.creatis.insa-lyon.fr/Challenge/acdc/
 - C. Martín-Isla et al., *Deep Learning Segmentation of the Right Ventricle in Cardiac MRI: The M&Ms-2 Challenge*, IEEE Journal of Biomedical and Health Informatics, 2023. (M&Ms-2 dataset used for the external validation.)

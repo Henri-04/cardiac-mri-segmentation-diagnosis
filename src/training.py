@@ -3,8 +3,8 @@ import json
 import torch
 from torch.utils.data import DataLoader, ConcatDataset
 from torchvision import transforms
-
 from . import unet, losses, metrics, medical_datasets, utils
+import segmentation_models_pytorch as smp
 
 
 # ==================== Builders: create objects from their name in the config ==================== #
@@ -55,6 +55,16 @@ def get_model(config):
         return unet.UNet(num_classes=config["num_classes"])
     elif config["model_name"] == "UNetPaper":
         return unet.UNetPaper(num_classes=config["num_classes"], base_channels=config["base_channels"])
+    if config["model_name"] == "ResNetUNet":
+        # UNet decoder on a ResNet encoder (segmentation_models_pytorch)
+        # encoder_weights: "imagenet" = pretrained encoder, None = trained from scratch
+        # in_channels=1: with pretrained weights, smp sums the 3 RGB filters of the first conv
+        return smp.Unet(
+            encoder_name=config["encoder_name"],
+            encoder_weights=config["encoder_weights"],
+            in_channels=1,
+            classes=config["num_classes"],       # Raw logits, like UNetPaper (no softmax)
+        )
     raise ValueError(f"Unknown model: {config['model_name']}")
 
 

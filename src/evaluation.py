@@ -44,6 +44,7 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         "run_name": config["run_name"] + PP_SUFFIX[postprocess],
         "model": config["model_name"],
         "base_channels": config.get("base_channels", "") if config["model_name"] == "UNetPaper" else "",
+        "encoder": f"{config['encoder_name']}_{config.get('encoder_weights') or 'scratch'}" if config["model_name"] == "ResNetUNet" else "",
         "augment": config.get("augment", False),
         "loss": config["loss_name"],
         "optimizer": config["optimizer_name"],
