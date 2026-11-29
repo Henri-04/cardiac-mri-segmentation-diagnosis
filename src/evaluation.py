@@ -31,7 +31,8 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
     val_loss, dice_per_class, mean_dice, iou_per_class, mean_iou = metrics.evaluate(
         model,
         val_loader,
-        training.get_loss(config["loss_name"]),
+        # training.get_loss(config["loss_name"]),
+        training.get_loss(config.get("eval_loss_name", config["loss_name"])),
         device,
         config["num_classes"],
         postprocess=postprocess
@@ -40,10 +41,19 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
     # Hausdorff distances (in pixels), on the same model and val set
     hd_per_class, mean_hd, hd95_per_class, mean_hd95, missed = metrics.hausdorff(model, val_loader, device, postprocess=postprocess)
 
-    # Best epoch and last-10 mean read from the saved curves
-    curves = np.load(f"./results/curves/{config['run_name']}.npz")
-    best_epoch = int(np.argmax(curves["val_dices"])) + 1
-    last10 = curves["val_dices"][-10:]                    # Mean val Dice of the last 10 epochs (robust metric)
+    # Best epoch and last-10 mean read from the saved curves (not available for runs trained elsewhere)
+    curves_path = f"./results/curves/{config['run_name']}.npz"
+    if os.path.exists(curves_path):
+        curves = np.load(curves_path)
+        best_epoch = int(np.argmax(curves["val_dices"])) + 1
+        last10 = curves["val_dices"][-10:]                # Mean val Dice of the last 10 epochs (robust metric)
+    else:
+        best_epoch, last10 = "", None
+
+    # # Best epoch and last-10 mean read from the saved curves
+    # curves = np.load(f"./results/curves/{config['run_name']}.npz")
+    # best_epoch = int(np.argmax(curves["val_dices"])) + 1
+    # last10 = curves["val_dices"][-10:]                    # Mean val Dice of the last 10 epochs (robust metric)
 
     # One row per run: what was tested + the results
     row = {
@@ -64,8 +74,10 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         "dice_Myo": round(dice_per_class["Myo"], 4),
         "dice_LV": round(dice_per_class["LV"], 4),
         "dice_mean": round(mean_dice, 4),
-        "dice_last10_mean": round(float(last10.mean()), 4),
-        "dice_last10_std": round(float(last10.std()), 4),
+        # "dice_last10_mean": round(float(last10.mean()), 4),
+        # "dice_last10_std": round(float(last10.std()), 4),
+        "dice_last10_mean": round(float(last10.mean()), 4) if last10 is not None else "",
+        "dice_last10_std": round(float(last10.std()), 4) if last10 is not None else "",
         "iou_RV": round(iou_per_class["RV"], 4),
         "iou_Myo": round(iou_per_class["Myo"], 4),
         "iou_LV": round(iou_per_class["LV"], 4),

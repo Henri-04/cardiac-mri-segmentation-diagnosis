@@ -79,6 +79,7 @@ projet_cnn_mti865/
 │   ├── metrics.py          # evaluate(): loss + Dice + IoU per class; hausdorff(): HD, HD95, missed slices
 │   ├── postprocessing.py   # Anatomical post-processing rules (connected components, hole filling), selected by mode
 │   ├── cropping.py         # CenterCropModel: fixed crop -> model -> prediction pasted back into the full image
+│   ├── mean_teacher.py     # Mean Teacher training (EMA teacher, consistency loss, ramp-up)
 │   ├── training.py         # Config -> loss, optimizer, scheduler, model (UNet, UNetPaper, ResNetUNet), datasets; run_Training(), find_max_batch()
 │   ├── evaluation.py       # evaluate_model(): reload a checkpoint, all metrics (+ post-processing), row in summary.csv
 │   ├── pseudo_labeling.py  # generate_pseudo_labels(): teacher predictions + confidence threshold
@@ -111,6 +112,12 @@ projet_cnn_mti865/
 2. If `pseudo_teacher` is set, run the pseudo-label generation cell: the teacher is rebuilt from its saved config and labels the 1004 unlabeled images.
 3. Run the training cell: the best epoch (highest mean val Dice) is saved, with the curves and the plot.
 4. Run the evaluation cell: reloads the checkpoint, computes Dice, IoU, HD and HD95 per class, writes a row in `results/summary.csv`, and saves the predictions.
+
+### Mean Teacher (`train.ipynb`)
+Set `"semi_method": "mean_teacher"` with `mt_ema_decay`, `mt_consistency`, `mt_rampup_epochs`, `mt_noise_std` in the config; the training cell then calls `mean_teacher.run_MeanTeacher(config)` instead of `training.run_Training(config)`. Run name suffix: `_mt{consistency}`. The student is saved as `{run_name}.pth`, the best teacher as `{run_name}_teacher.pth`, and the teacher's val Dice curve as `results/curves/{run_name}_teacher_dices.npy`.
+
+### Evaluating a checkpoint trained elsewhere (e.g. the team model)
+Put the `.pth` in `results/models/` and call `evaluation.evaluate_model(config)` with a hand-written config (`model_name`, `base_channels`, ...). `eval_loss_name` sets the loss used only for the val loss (e.g. `"CustomCCE"` when the training loss is not implemented here). Without a curves file, `best_epoch` and the last-10 columns are left empty.
 
 ### Re-evaluation and post-processing (`analysis.ipynb`)
 - `evaluation.evaluate_model(config, save_figures=False, postprocess=mode)` re-evaluates a saved run without retraining.
@@ -194,6 +201,22 @@ Data augmentation, BatchNorm, dropout (baseline UNet), weight decay (AdamW), and
 1. **Teacher:** best supervised model (`UNetPaper32`, CCE, AdamW, wd 1e-4, augmentation, val Dice 0.914).
 2. **Generation:** the teacher predicts the 1004 unlabeled images. For each pixel, the max softmax probability is the confidence; pixels below the threshold (0.9) are marked **ignore**. Pseudo-labels are saved as PNGs with raw class IDs `0–3` and `255` for ignored pixels (decoded with `round(x * 255)`, then `255 → ignore_index`).
 3. **Student:** same settings as the teacher, trained from scratch on 204 labeled + 1004 pseudo-labeled images (100 epochs, i.e. more optimizer steps than the 300-epoch supervised runs). Ignored pixels do not contribute to the loss.
+
+This is **offline self-training**: a single round, a frozen teacher, a student with the same setup as the teacher, and pseudo-labels that dominate the training set (1004 vs 204 images).
+
+### Semi-supervised learning: Mean Teacher (`mean_teacher.py`)
+Online teacher–student method (Tarvainen and Valpola, 2017), trained in a single run:
+- **Student** (UNetPaper32) trained by gradient descent; **teacher** = exponential moving average (EMA) of the student weights, `teacher = 0.99 × teacher + 0.01 × student` after each step (smaller decay in the first steps). The teacher copies the student's BatchNorm statistics.
+- **Each step:** one labeled batch + one unlabeled batch (16 + 16 images, same augmentation as the labeled images). The student does **one forward pass on both, without noise**; the teacher sees the unlabeled images **with Gaussian noise** (σ = 0.1, clipped to ±0.2).
+- **Loss = supervised CCE (labeled) + λ(t) × MSE(student softmax, teacher softmax) (unlabeled)**, with λ ramped up by a sigmoid from 0 to λ_max = 0.1 over the first 100 epochs.
+- The student is selected on val Dice and saved (as in the SSL4MIS reference implementation); the teacher is evaluated and saved separately.
+- **Pitfall found:** a first version passed the labeled and noisy unlabeled images through the student separately, and the teacher only saw noisy images. Their BatchNorm statistics were computed on noisy images and did not match the clean images seen at evaluation: the teacher was much worse than the student (last-10 0.810 vs 0.856). Fixed with the single clean student forward and the BatchNorm statistics copied from the student.
+
+### Final team model (trained by the team, evaluated here)
+`UNetPaper32_FocalCEDiceLoss_AdamW_lr0.001_ep200_wd0.0001_aug_MT_mse_a0.99_l10_warm`, from the team's training pipeline (Henri, Dylan):
+- **Warm start** from `UNetPaper32_inpainting_ep50`: UNetPaper32 pre-trained for 50 epochs by **inpainting** (self-supervised, reconstructing masked regions of the images).
+- **Mean Teacher** with MSE consistency, EMA decay 0.99, consistency weight λ = 10; **Focal CE + Dice loss**; AdamW, lr 1e-3, wd 1e-4, augmentation, 200 epochs.
+- Saved checkpoint: the **teacher**, selected on val Dice. Same architecture and layer names as our `UNetPaper` (loads with `strict=True`), so it is evaluated with exactly the same pipeline as our runs (ACDC val and M&Ms-2).
 
 ---
 
@@ -367,6 +390,34 @@ Hole filling (`fill`, alone or combined) gave the same numbers as the rule witho
 6. **Lesson for anatomical rules:** they must respect the topology of each structure (the Myo is a ring, the RV can be detached from the LV+Myo blob), otherwise they remove correct pixels. Overall, post-processing improves **boundary quality**, not overlap: the Dice gain is ≤ 0.001 on the good models.
 7. **Caveat:** 4 val patients and a single seed per model. Differences of ±1 missed slice or ±0.3 px are within noise.
 
+### Semi-supervised: Mean Teacher (UNetPaper32 + CCE + AdamW (wd 1e-4) + augmentation)
+
+| | Supervised reference | Pseudo-labels 0.9 | Mean Teacher: student | Mean Teacher: teacher |
+|---|---|---|---|---|
+| **Last-10** | **0.892 ± 0.008** | 0.882 ± 0.015 | 0.844 ± 0.025 | 0.849 ± 0.009 |
+| Best epoch (Dice) | **0.914** | 0.913 | 0.891 (ep 224) | 0.896 (ep 247) |
+| HD95 (px), raw | 4.66 | 4.20 | 5.37 | – |
+| Missed slices, raw | **5** | 11 | 22 | – |
+
+1. **The method behaves as expected once fixed:** from epoch 100, the teacher is above the student (~0.85–0.88 vs 0.80–0.86) and **much more stable** (last-10 std ±0.009 vs ±0.025): averaging the weights smooths out the student's oscillations.
+2. **No gain over the supervised model** (best −0.02, last-10 −0.04, more missed slices). With a single seed, part of this is noise, but the direction is clear.
+3. **Slow start:** the student stays near 0 for ~20 epochs and the teacher, which lags behind, until ~epoch 40.
+4. **Probable reason:** with 204 labeled slices, the supervised model is already close to the ceiling of a 2D model on ACDC (0.914). Semi-supervised methods mainly help when labels are very scarce (ACDC benchmarks use 3–7 labeled patients). With λ_max = 0.1, the consistency loss is also only ~8% of the supervised loss.
+
+### Final team model vs supervised reference (ACDC val)
+
+| | **Supervised reference** (CCE) | **Team model** (inpainting + Mean Teacher, Focal CE + Dice) |
+|---|---|---|
+| **Dice, raw** | **0.914** | 0.902 |
+| Dice RV / Myo / LV (`heart_size`) | **0.900** / 0.876 / 0.968 | 0.870 / 0.874 / 0.964 |
+| HD / HD95 (px), raw | 6.32 / 4.66 | 6.91 / **3.93** |
+| Missed slices, raw | **5** | 21 |
+| With `heart_size`: Dice / HD / HD95 / missed | **0.914** / 5.84 / 4.39 / 6 | 0.903 / **5.12** / **3.66** / 20 |
+
+1. **Equivalent on Dice:** −0.012, below the noise threshold (~0.02). The only clear gap is the RV (0.870 vs 0.900); Myo and LV are equal.
+2. **Sharper contours but more missed slices:** HD95 3.66 vs 4.39 px with `heart_size`, but 20 vs 6 missed slices, which are excluded from the HD mean, so the HD advantage is not fully reliable.
+3. Both checkpoints were selected on the best val Dice, on the same 4 val patients, with one seed each: the comparison is fair, but neither number is robust. The decisive comparison is the external validation below.
+
 ### External validation (M&Ms-2)
 
 **Goal:** check whether the best supervised model (UNetPaper32 + CCE + AdamW + augmentation, trained on ACDC only) still works on data from other centres and scanners, without any retraining.
@@ -430,6 +481,27 @@ Per-volume mean Dice: median 0.751, interquartile range 0.641–0.822, minimum 0
 4. **LV is the most robust class** (0.845); **RV and Myo drop the most**, as they were already the hardest classes on ACDC. RV is worse at ES (0.582) than ED (0.659), when it is smallest.
 5. **The model is fairly robust to orientation:** on one patient, transposing the slices only cost 0.01–0.035 Dice, probably thanks to the flips and rotations of the augmentation.
 6. **Preprocessing matters under domain shift:** a first version (99th-percentile intensity clipping, direct resize of non-square images) gave 0.687 overall (Siemens 0.638). Visual inspection showed a saturated blood pool on Siemens images and stretched hearts; fixing both gave 0.712 (Siemens 0.667).
+
+**Team model vs supervised reference on M&Ms-2** (same notebook, same preprocessing, raw predictions)
+
+| M&Ms-2 (720 volumes) | Supervised reference | **Team model** | Difference |
+|---|---|---|---|
+| **Mean Dice, all patients** | 0.712 | **0.788** | **+0.076** |
+| RV / Myo / LV | 0.630 / 0.662 / 0.845 | **0.766 / 0.729 / 0.870** | +0.136 / +0.067 / +0.025 |
+| ED / ES | 0.719 / 0.694 | **0.796 / 0.769** | +0.08 |
+| Per vendor: GE / Philips / Siemens | 0.805 / 0.817 / 0.667 | 0.804 / **0.844 / 0.772** | 0 / +0.03 / +0.105 |
+| Normal hearts only: GE / Philips / Siemens | **0.837** / 0.819 / 0.790 | 0.790 / **0.827** / 0.791 | −0.05 / +0.01 / 0 |
+| Per-volume median / minimum | 0.751 / 0.011 | **0.800 / 0.324** | |
+
+| Mean Dice per disease | NOR | HCM | RV | ARR | CIA | LV | TRI | FALL |
+|---|---|---|---|---|---|---|---|---|
+| Supervised reference | **0.811** | 0.777 | 0.754 | 0.752 | 0.717 | 0.689 | 0.681 | 0.482 |
+| **Team model** | 0.805 | **0.827** | **0.811** | **0.794** | **0.803** | **0.764** | **0.779** | **0.727** |
+
+7. **The team model is clearly more robust:** +0.076 mean Dice over 720 volumes, in the same direction for every disease. This is far more solid than the ±0.012 difference on the 4 ACDC val patients.
+8. **Equivalent on normal hearts** (~0.79–0.83 for both): the vendor change affects both models the same way (GE is even slightly worse for the team model).
+9. **The whole gain comes from pathologies:** +0.04 to +0.10 on 7 diseases and **+0.245 on tetralogy of Fallot** (0.48 → 0.73). The **RV gains the most** (+0.136), the structure most deformed in M&Ms-2 diseases (FALL, TRI, dilated RV). No complete failure anymore (worst volume 0.011 → 0.324).
+10. **Conclusion:** semi-supervised learning + self-supervised pre-training **do not improve the in-domain score** (ACDC val), but they **clearly improve generalization** to other centres, vendors and unseen pathologies, which is the expected benefit of using the unlabeled images. **The team model is kept as the final model.** Which component explains the gain (inpainting pre-training, Mean Teacher with λ = 10, or the Focal CE + Dice loss) is not isolated: it would need an ablation on M&Ms-2.
 
 ---
 
@@ -582,6 +654,7 @@ ARV   [ 2  1  0  0  5]
 - **Hausdorff distances in pixels:** the pixel size is not in the PNGs and varies between patients, so HD / HD95 are not in mm and not comparable with the ACDC challenge. Slices where a class is missed are excluded from the HD mean and reported separately.
 - **Post-processing evaluated on the val set used for model selection:** the rules and the 20% ratio were fixed a priori to limit this bias, but the reported gains remain val gains.
 - **External validation (M&Ms-2) is approximate:** the exact preprocessing of the ACDC PNGs is unknown, so it is only approximated (min-max scaling, padding, resize to 256×256). M&Ms-2 short-axis masks were re-segmented with the help of long-axis views, so part of the drop may come from different annotation protocols. Evaluated with a single model and seed, without post-processing.
+- **Team model compared with a single checkpoint per model:** one training seed each, and the three ingredients of the team model (inpainting pre-training, Mean Teacher with λ = 10, Focal CE + Dice) were changed together, so the M&Ms-2 gain cannot be attributed to one of them.
 - **2D pooled Dice:** Dice is computed over all 2D slices pooled together, not per 3D volume and per cardiac phase (ED / ES) as in the ACDC challenge, so the numbers are not directly comparable with the challenge leaderboard.
 - **Classification validated on 13 patients only:** one patient = 7.7% accuracy, and selecting the best of 50 noisy epochs favours lucky ones. Cross-validation by patient would be more reliable.
 - **Segmentation model already saw some classification patients:** it was trained on the GT of `train/Img` (12 of the 66 labeled patients). It never saw their diagnosis (no label leakage), but its masks, and therefore their features, are likely slightly better for these patients.
@@ -609,6 +682,9 @@ ARV   [ 2  1  0  0  5]
 - [x] Fixed centre crop with zoom ×1.78 (crop chosen from the training masks): no gain (Dice 0.892 vs 0.914), full image kept.
 - [ ] Optional: same crop without zoom (144×144 at native size), to separate the effect of the zoom from the effect of the crop.
 - [ ] Optional: per-image intensity normalization (z-score or percentile clipping), evaluated on ACDC and M&Ms-2.
+- [x] Mean Teacher (λ_max 0.1, EMA 0.99): works once the BatchNorm issue is fixed (teacher more stable than student), but no gain over the supervised model on ACDC val.
+- [x] Final team model (inpainting warm start + Mean Teacher, Focal CE + Dice) evaluated with our pipeline: equivalent on ACDC val (0.902 vs 0.914), **clearly more robust on M&Ms-2 (0.788 vs 0.712)**. Kept as the final model.
+- [ ] Optional: ablation on M&Ms-2 (our Mean Teacher run, pseudo-label run, inpainting-only model) to attribute the robustness gain.
 
 ---
 
@@ -669,10 +745,10 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 | Pseudo-labels, method 1: **iterative self-training** (add only unlabeled images above a confidence threshold, e.g. 95%, retrain, re-predict, repeat) | ✅ | Classic curriculum approach; addresses our finding that threshold 0.9 kept 99% of the pixels. Re-predict **every few epochs**, not every batch (too costly). | 1 |
 | Pseudo-labels, method 2: **online pseudo-labels with λ-weighted loss** | ✅ ⚠️ | Good (Lee, 2013). Correction: λ should weight the **pseudo-labeled** part (loss = L_labeled + λ · L_pseudo), not the labeled part. Addresses the 5:1 imbalance we observed. | 1 |
 | **Ramp-up** of λ (0 at the start, increasing over epochs) | ✅ | Prevents learning wrong pseudo-labels early, when the model is still poor. Standard with methods 2 and consistency. | 1 |
-| **Consistency regularization** (same prediction for two augmentations of the same unlabeled image) | ✅ | Mean Teacher / FixMatch family; usually stronger than plain pseudo-labeling. Henri works on spatial-transformation consistency: coordinate. | 2 |
+| **Consistency regularization** (same prediction for two augmentations of the same unlabeled image) | ✅ (done) | Mean Teacher implemented (`mean_teacher.py`): no gain on ACDC val. The team model (inpainting + Mean Teacher, λ = 10) is clearly more robust on M&Ms-2. See section 6. | – |
 | **KL divergence** between the two predictions | ✅ | It is one way to write the consistency term above (KL or MSE between softmax outputs), not a separate method. | 2 |
 | Softmax temperature T | ✅ | Here it is useful: T < 1 **sharpens** the pseudo-targets, T > 1 softens them; also changes which pixels pass a confidence threshold. | 3 |
-| Self-supervised pre-training: inpainting, jigsaw ("casse-tête") | ✅ | Uses the 1004 unlabeled images to pre-train the encoder. Henri already works on inpainting: avoid duplicating, maybe take jigsaw. | 3 |
+| Self-supervised pre-training: inpainting, jigsaw ("casse-tête") | ✅ (inpainting done by the team) | Inpainting pre-training is the warm start of the final team model. Jigsaw not tested. | – |
 | Pre-training by colorization | ⚠️ | The images are **grayscale**: there is no color to predict. Not applicable. | – |
 | Monte Carlo dropout for pseudo-label selection | ✅ | Keep only pixels where several stochastic predictions agree: more reliable than one softmax confidence. | 3 |
 
@@ -692,6 +768,8 @@ Verdict: ✅ good idea · ➖ possible but low value or costly · ⚠️ needs a
 - O. Ronneberger, P. Fischer, T. Brox, *U-Net: Convolutional Networks for Biomedical Image Segmentation*, MICCAI 2015.
 - F. Isensee et al., *Automatic Cardiac Disease Assessment on cine-MRI via Time-Series Segmentation and Domain Specific Features*, STACOM 2017.
 - F. Isensee et al., *nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation*, Nature Methods, 2021.
+- A. Tarvainen, H. Valpola, *Mean teachers are better role models: Weight-averaged consistency targets improve semi-supervised deep learning results*, NeurIPS 2017.
+- X. Luo, *SSL4MIS: Semi-supervised learning for medical image segmentation*, GitHub, 2020: https://github.com/HiLab-git/SSL4MIS
 - K. He, X. Zhang, S. Ren, J. Sun, *Deep Residual Learning for Image Recognition*, CVPR 2016. (ResNet.)
 - P. Iakubovskii, *Segmentation Models Pytorch*, GitHub, 2019: https://github.com/qubvel/segmentation_models.pytorch
 - M. Khened, V. A. Kollerathu, G. Krishnamurthi, *Fully Convolutional Multi-scale Residual DenseNets for Cardiac Segmentation and Automated Cardiac Diagnosis using Ensemble of Classifiers*, Medical Image Analysis, 2019.
