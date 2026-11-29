@@ -77,7 +77,7 @@ def save_predictions(model, dataset, indices, run_name, device, save_dir="./resu
             print("  GT   :", dict(zip(class_names, count_gt)))
             print("  Pred :", dict(zip(class_names, count_pred)))
 
-            axes[r, 0].imshow(img[0], cmap="gray")
+            axes[r, 0].imshow(img[img.shape[0] // 2], cmap="gray")
             axes[r, 1].imshow(gt, cmap="viridis", vmin=0, vmax=3)
             axes[r, 2].imshow(pred, cmap="viridis", vmin=0, vmax=3)
             axes[r, 0].set_title(name, fontsize=8)
@@ -114,7 +114,7 @@ def save_all_predictions(model, dataset, run_name, device, save_dir="./results/p
             name = dataset.filenames[k]
 
             fig, axes = plt.subplots(1, 3, figsize=(9, 3))
-            axes[0].imshow(img[0], cmap="gray")
+            axes[0].imshow(img[img.shape[0] // 2], cmap="gray")
             axes[1].imshow(gt, cmap="viridis", vmin=0, vmax=3)
             axes[2].imshow(pred, cmap="viridis", vmin=0, vmax=3)
             axes[0].set_title(name, fontsize=8)
