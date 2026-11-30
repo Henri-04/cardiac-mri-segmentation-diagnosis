@@ -3,7 +3,7 @@
 Course project for MTI865 (Deep Learning for Computer Vision, ÉTS). Branch `adrien`.
 
 - **Task 1:** semi-supervised segmentation of cardiac MRI slices into 4 classes: background (BG), right ventricle (RV), myocardium (Myo), left ventricle (LV).
-- **Task 2:** diagnostic classification of each patient into 5 groups (NOR, MINF, DCM, HCM, ARV) using the segmentation network: (A) transfer learning of its encoder, (B) clinical features computed from its predicted masks.
+- **Task 2:** diagnostic classification of each patient into 5 groups (NOR, MINF, DCM, HCM, ARV) using the segmentation network: (A) transfer learning of its encoder, (B) clinical features computed from its predicted masks, (A + B) both combined. Final method: **B with a small neural network (MLP), 84% ± 4% (repeated 10 × 5-fold CV)**, using the final team segmentation model; random forest (84%) and logistic regression (83%) as classical baselines.
 
 ---
 
@@ -84,7 +84,7 @@ projet_cnn_mti865/
 │   ├── evaluation.py       # evaluate_model(): reload a checkpoint, all metrics (+ post-processing), row in summary.csv
 │   ├── pseudo_labeling.py  # generate_pseudo_labels(): teacher predictions + confidence threshold
 │   ├── classification.py   # Labels / phases loading, patient split, slice and ED+ES datasets, UNetClassifier
-│   ├── features.py         # Metadata loading, segmentation of ED/ES slices, clinical features per patient
+│   ├── features.py         # Metadata loading, segmentation of ED/ES slices, clinical features (B) and frozen-encoder features (A) per patient
 │   ├── plots.py            # plot_curves(), save_predictions(), save_all_predictions()
 │   └── utils.py            # set_seed()
 ├── exploration.ipynb       # Data exploration and sanity checks
@@ -100,7 +100,8 @@ projet_cnn_mti865/
     ├── plots/              # Training curves (.png)
     ├── predictions/        # Image / GT / prediction figures
     ├── summary.csv         # One row per run and post-processing mode: settings + Dice, IoU, HD, HD95, missed
-    └── features.csv        # One row per patient: diagnosis + clinical features (approach B)
+    ├── features.csv        # One row per patient: diagnosis + clinical features (approach B), supervised reference model
+    └── features_{seg_run}.csv  # Same, for another segmentation model (e.g. the final team model)
 ```
 
 ---
@@ -138,7 +139,8 @@ Run names encode what varies, e.g. `UNetPaper32_CustomCCE_AdamW_lr0.001_ep100_wd
 ### Classification, approach B (`diagnosis_features.ipynb`)
 1. Run all cells (no training of a neural network: a few seconds on GPU).
 2. `seg_run` selects the segmentation model used to produce the masks.
-3. Outputs: `results/features.csv`, mean features per group, 5-fold accuracy and confusion matrices, feature importance.
+3. Outputs: `results/features_{seg_run}.csv`, mean features per group, 5-fold accuracy and confusion matrices, feature importance.
+4. The last two sections run approach A (frozen encoder features, `global` vs `heart` pooling) and approach A + B on the same patients and folds.
 
 ---
 
@@ -535,22 +537,44 @@ The groups are defined by clinical measurements, mostly computed from the ED and
 - **Single slice:** one 2D image (1 channel).
 - **ED + ES pair:** the ED and ES slices at the **same position** stacked as 2 channels, so the network can see the contraction. The first convolution is adapted from 1 to 2 input channels (pretrained weights copied to both channels and divided by 2) and stays trainable even when the encoder is frozen.
 
+### Approach A, second version — frozen encoder features (`features.extract_encoder_features`)
+Fine-tuning a network on 53 patients overfits (results below), so the encoder is instead **frozen and used as a feature extractor**, followed by a simple classifier:
+1. **Encoder of the final team segmentation model** (UNetPaper32, inpainting + Mean Teacher). No diagnosis label was used to train it (it only learned to segment), so there is no leakage.
+2. **Per slice:** deepest encoder level (`inc` → `down1`–`down4`), **512 feature maps of 16×16**.
+3. **Pooling, two variants:** `global` (average over the whole image) or `heart` (average only where the model itself segments the heart, RV + Myo + LV; the segmentation is downsampled to 16×16 with area interpolation to weight each cell).
+4. **Per patient:** pooled over all slices of each phase → one 512-value vector for ED and one for ES. Patient vector **[ED, ES, ED − ES]** (1536 values); the difference captures the contraction.
+5. **Classifiers:** logistic regression with strong L2 regularization (`C = 0.1`, many more features than patients) and random forest (300 trees), **same 5-fold cross-validation (same folds) as approach B**.
+
+### Approach A + B — combination
+The 10 clinical features (standardized) + the 1536 encoder features (`heart` pooling) compressed to **10 PCA components**. The scaler and the PCA are fitted **inside each training fold** (`ColumnTransformer` in a pipeline), to avoid leakage. The number of components is fixed a priori (as many as the clinical features), not tuned: with 66 patients, trying many variants would overfit the cross-validation.
+
 ### Approach B — Clinical features from the predicted masks
 Following the strategy of the best ACDC methods (segmentation, then domain-specific features, then a classifier):
-1. **Segment** every ED and ES slice of each patient with the best segmentation model (`UNetPaper32`, CCE, AdamW, wd 1e-4, aug., Dice 0.914). No network is trained for the diagnosis.
+1. **Segment** every ED and ES slice of each patient with a segmentation model: first the supervised reference (`UNetPaper32`, CCE, AdamW, wd 1e-4, aug., Dice 0.914), then the **final team model** (inpainting + Mean Teacher), so that the whole pipeline uses the final segmentation model. No network is trained for the diagnosis.
 2. **Volume proxy:** number of pixels of each class (RV, Myo, LV), summed over all slices of a phase.
 3. **10 features per patient:**
    - Ejection fractions: `LV_EF`, `RV_EF` (scale-invariant)
    - Ratios between structures: `RV_LV_ratio_ED`, `Myo_LV_ratio_ED`, `Myo_ES_ED_ratio` (scale-invariant)
    - Volumes normalized by body surface area (Mosteller formula, from height and weight): `LV_ED_bsa`, `LV_ES_bsa`, `RV_ED_bsa`, `RV_ES_bsa`, `Myo_ED_bsa` (approximate: in pixels, since pixel size and slice thickness are not available in the PNGs)
-4. **Classifiers:** logistic regression (with standardized features) and random forest (300 trees).
-5. **Evaluation:** 5-fold stratified cross-validation by patient on the 66 labeled patients (every patient tested exactly once), plus the same 53 / 13 split as approach A for a direct comparison.
+4. **Classifiers** (all on standardized features where needed):
+   - **Logistic regression:** a linear model, i.e. a neural network with no hidden layer (classical baseline).
+   - **Random forest:** vote of 300 decision trees, each trained on a random subset of patients and features (classical baseline, robust on small tables, gives feature importances).
+   - **MLP (final classifier):** small neural network 10 → 32 → 32 → 5, ReLU, Adam (lr 1e-3), L2 regularization `alpha = 1e-2` (scikit-learn `MLPClassifier`). With 66 patients the result depends on the weight initialization, so the cross-validation is repeated for **5 seeds** and the mean is reported.
+   - Why not a deep network on the features: the problem after segmentation is a small table (66 patients × 10 features); a large network would overfit (as fine-tuning did in approach A). The best ACDC methods also classify their segmentation features with small models (e.g. Isensee et al.: an ensemble of an MLP and a random forest).
+5. **Evaluation:** 5-fold stratified cross-validation by patient on the 66 labeled patients (every patient tested exactly once), plus the same 53 / 13 split as approach A for a direct comparison. **Final numbers: repeated cross-validation, 10 × 5-fold** (`RepeatedStratifiedKFold`, 50 splits, identical for every classifier and feature set, so comparisons are **paired**). For each repetition, the mean accuracy over its 5 folds; reported: mean ± std over the 10 repetitions. For the MLP, the seed changes with each repetition. A single 5-fold split depends on how the 66 patients happen to be divided and was optimistic by up to ~0.02.
+6. **Optional myocardium thickness features** (`extract_features(..., thickness=True)`, 14 features in total), computed from the predicted Myo masks: on each slice, a distance transform of the Myo gives, for each pixel, the distance to the wall border; on the medial line of the wall (local maxima of the distance, the "ridge"), the local thickness is 2 × that distance. Collected over all slices of a phase:
+   - `Myo_thick_max_ED`: 95th percentile of the local thickness at ED (thickest segments; HCM is defined by > 15 mm in some segments). The 95th percentile avoids single noisy pixels.
+   - `Myo_thick_mean_ED`: mean wall thickness at ED.
+   - `Myo_thick_ratio_ED`: max ÷ mean, i.e. **localized** thickening (scale-invariant).
+   - `Myo_thickening`: mean thickness ES ÷ ED, i.e. systolic wall thickening, weak in infarcted (MINF) and dilated (DCM) hearts (scale-invariant).
+   - Thicknesses are in **pixels** (no pixel size in the PNGs), so the 15 mm threshold corresponds to a different number of pixels from one patient to another; the two ratios are the most reliable.
+   - **Decision rule fixed before the repeated CV:** the thickness features count as a real improvement only if the 14 features beat the 10 features **for all three classifiers, in at least 8 of the 10 repetitions**.
 
 ---
 
 ## 8. Results — Task 2 (chance level = 20%)
 
-### Approach A — transfer learning (13 val patients)
+### Approach A — fine-tuning the encoder (13 val patients, supervised reference model)
 
 | Run | Input | Encoder | lr | Best patient acc |
 |---|---|---|---|---|
@@ -569,7 +593,7 @@ All runs: 50 epochs, batch size 32, AdamW (wd 1e-4), seed 42.
 4. **ED + ES did not help.**
 5. **DCM and ARV are never correctly predicted**, in any run. These groups are defined by **whole-heart volumes and ejection fractions**, which a network looking at one 2D position at a time cannot measure.
 
-### Approach B — features from the predicted masks
+### Approach B — features from the predicted masks (supervised reference model)
 
 **Mean features per group** (sanity check): the clinical criteria appear directly in the measurements.
 
@@ -625,6 +649,111 @@ ARV   [ 2  1  0  0  5]
    - **MINF ↔ DCM:** both have a low EF; they are separated by dilation and by **segmental** abnormal contraction (infarct regions), which global measurements do not capture.
 6. **Segmentation bias revealed by the features:** the myocardium's mass does not change during the heartbeat, so `Myo_ES_ED_ratio` should be ~1. Values of 1.06–1.18 suggest the model predicts a slightly thicker myocardium at ES, where the contracted wall is harder to delineate.
 
+### Final pipeline: team segmentation model (approaches B, A and A + B)
+
+All rows: same 66 patients, same 5-fold cross-validation (same folds), segmentation and encoder from the **final team model**.
+
+| Approach | Logistic regression | Random forest |
+|---|---|---|
+| A, first version (fine-tuning, 13 val patients, reference model) | 0.23–0.46 | |
+| A, frozen encoder, `global` pooling | 0.519 ± 0.163 | 0.504 ± 0.149 |
+| A, frozen encoder, `heart` pooling | 0.727 ± 0.035 | 0.654 ± 0.103 |
+| B, 10 clinical features (reference model, for comparison) | 0.833 ± 0.102 | 0.834 ± 0.100 |
+| **B, 10 clinical features (team model)** | 0.820 ± 0.072 | **0.863 ± 0.059** |
+| **B, 10 clinical features (team model), MLP** (mean over 5 seeds) | **0.858 ± 0.012** (seeds 0.848–0.879) | |
+| A + B (10 clinical + 10 PCA components) | 0.622 ± 0.125 | 0.878 ± 0.079 |
+
+Same split as approach A (13 val patients), approach B with the team model: LR 0.923, RF 0.769 (one patient = 7.7%).
+
+**Mean features per group (team model):**
+
+| Feature | NOR | MINF | DCM | HCM | ARV |
+|---|---|---|---|---|---|
+| LV_EF | 0.62 | 0.31 | **0.18** | 0.63 | 0.50 |
+| RV_EF | 0.41 | 0.41 | 0.17 | 0.50 | **0.25** |
+| RV_LV_ratio_ED | 1.10 | 0.69 | 0.70 | 0.94 | **2.51** |
+| Myo_LV_ratio_ED | 0.72 | 0.68 | 0.57 | **1.35** | 0.81 |
+| Myo_ES_ED_ratio | 1.19 | 1.17 | 1.08 | 1.08 | 1.11 |
+| LV_ED_bsa | 3081 | 4610 | **6886** | 3220 | 3397 |
+| LV_ES_bsa | 1173 | 3200 | **5646** | 1200 | 1724 |
+| RV_ED_bsa | 3414 | 3095 | 4653 | 2947 | **7156** |
+| RV_ES_bsa | 2040 | 1840 | 3899 | 1506 | **5117** |
+| Myo_ED_bsa | 2210 | 3027 | 3911 | **4219** | 2442 |
+
+**Confusion matrices (5-fold CV, rows = true, cols = predicted, order NOR / MINF / DCM / HCM / ARV):**
+
+B, MLP, seed 0 (final method):
+```
+NOR   [13  0  0  1  1]
+MINF  [ 0 12  2  1  0]
+DCM   [ 0  0 12  0  0]
+HCM   [ 1  1  0 14  0]
+ARV   [ 1  0  0  0  7]
+```
+B, random forest:
+```
+NOR   [13  0  0  1  1]
+MINF  [ 2 13  0  0  0]
+DCM   [ 0  1 11  0  0]
+HCM   [ 1  0  0 15  0]
+ARV   [ 1  2  0  0  5]
+```
+A, `heart` pooling, logistic regression:
+```
+NOR   [11  2  0  2  0]
+MINF  [ 0 11  3  0  1]
+DCM   [ 0  3  9  0  0]
+HCM   [ 1  0  0 14  1]
+ARV   [ 3  2  0  0  3]
+```
+A + B, random forest:
+```
+NOR   [14  0  0  1  0]
+MINF  [ 1 14  0  0  0]
+DCM   [ 0  2 10  0  0]
+HCM   [ 1  0  0 15  0]
+ARV   [ 1  1  1  0  5]
+```
+
+**Feature importance (random forest, team model):** LV_ES_bsa 0.171, Myo_LV_ratio_ED 0.163, LV_EF 0.146, RV_LV_ratio_ED 0.133, RV_ES_bsa 0.118, RV_EF 0.077, RV_ED_bsa 0.065, Myo_ED_bsa 0.052, LV_ED_bsa 0.047, Myo_ES_ED_ratio 0.029.
+
+### Myocardium thickness features (14 features)
+
+**Mean of the new features per group (team model):**
+
+| Feature | NOR | MINF | DCM | HCM | ARV |
+|---|---|---|---|---|---|
+| Myo_thick_max_ED (px) | 6.97 | 8.07 | 7.24 | **12.23** | 6.63 |
+| Myo_thick_mean_ED (px) | 5.06 | 5.44 | 5.43 | **7.53** | 4.71 |
+| Myo_thick_ratio_ED | 1.37 | 1.48 | 1.33 | **1.63** | 1.42 |
+| Myo_thickening (ES ÷ ED) | **1.60** | 1.23 | **1.14** | 1.43 | 1.38 |
+
+Single 5-fold split (same folds as above): LR 0.820 → 0.849, RF 0.863 → 0.895, MLP (5 seeds) 0.858 ± 0.012 → 0.835 ± 0.009. Random forest with 14 features: HCM 14/16 (2 still predicted NOR), MINF 14/15, ARV 6/8. Feature importance (RF): `Myo_thickening` 6th (0.085) and `Myo_thick_max_ED` 7th (0.071) of 14.
+
+### Repeated cross-validation (10 × 5-fold): final numbers
+
+| Classifier | 10 features | 14 features | Difference (14 − 10) | 14 better in |
+|---|---|---|---|---|
+| Logistic regression | 0.826 ± 0.029 | 0.846 ± 0.020 | +0.020 ± 0.017 | 8/10 repetitions |
+| Random forest | 0.843 ± 0.027 | **0.869 ± 0.023** | +0.026 ± 0.027 | 8/10 repetitions |
+| **MLP (final classifier)** | **0.844 ± 0.039** | 0.833 ± 0.032 | −0.011 ± 0.039 | 2/10 repetitions |
+
+### Main findings (final pipeline)
+1. **Approach B is unchanged with the team model** (RF 0.834 → 0.863, LR 0.833 → 0.820: ±0.03, i.e. ±2 patients, within noise). The random forest is more stable across folds than before (±0.059 vs ±0.100).
+2. **The MLP matches the random forest and beats the logistic regression (single 5-fold split):** 0.858 vs 0.863 (less than half a patient) and +0.04 over the linear model, probably because the hidden layers model non-linear thresholds (e.g. "EF < 40% **and** dilated LV" for DCM). It is **stable across initializations** (±0.012 over 5 seeds), so the L2 regularization is sufficient. Its errors are distributed differently: **ARV 7/8** (vs 5/8 for the random forest) and DCM 12/12, but MINF 12/15 (vs 13/15); with only 8 ARV patients, this is encouraging but not conclusive. **Final method: B with the MLP (86%)**, a neural network consistent with the course; the three classifiers being equivalent within noise shows that **the diagnostic information is in the features extracted from the segmentation, not in the choice of classifier.**
+3. **The clinical patterns are preserved:** lowest LV EF and largest LV for DCM, high Myo/LV ratio for HCM, and an even clearer RV/LV ratio for ARV (2.51 vs 2.12).
+4. **Systematic difference: RV EF is lower for every group** (NOR 0.53 → 0.41), because the team model predicts a larger RV at ES (`RV_ES_bsa` NOR 1536 → 2040). A healthy RV EF is usually ~0.5–0.6, so the team model probably over-segments the RV at ES (possibly on basal slices). It does not hurt the classification (`RV_EF` importance 0.089 → 0.077).
+5. **Transfer learning of the encoder works once frozen and pooled over the heart:** 0.727 (LR), vs 0.23–0.46 with fine-tuning. A frozen encoder + a simple classifier suits 66 patients much better than training a network.
+6. **Pooling over the predicted heart is the key for approach A:** +0.21 over global pooling (0.519 → 0.727) and much more stable (±0.035 vs ±0.163). Over the whole image, the heart (~5% of the pixels) is drowned in the background.
+7. **Approach A stays 0.10–0.14 below B.** HCM is well recognized (14/16: the thick myocardium leaves a clear trace in the features), but **ARV is poorly recognized (3/8)**: its criterion is the size of the RV relative to the LV, which averaging over the whole heart erases, while `RV_LV_ratio_ED` encodes it directly. The encoder learned to *recognize* structures, not to *measure* them.
+8. **Combining A and B brings no significant gain:** RF 0.878 vs 0.863, i.e. one more patient correct (58 vs 57 of 66). The logistic regression even drops (0.820 → 0.622): it gives weight to every feature, including the 10 noisy PCA components, and overfits with 66 patients, 20 features and 5 classes; the random forest ignores the uninformative features. **The clinical features already contain the information that matters.**
+9. **Remaining errors** (B, random forest): MINF ↔ DCM (both have a low LV EF), NOR ↔ HCM (local vs global wall thickness), ARV only 5/8.
+10. **The thickness features are physiologically valid:** HCM has a ~75% thicker wall at its thickest point (12.2 vs ~7 px) and the most localized thickening (ratio 1.63); a healthy wall thickens by 60% during contraction (1.60) while infarcted (1.23) and dilated (1.14) walls barely thicken. The thickness computation from the predicted masks is therefore correct.
+11. **But they bring no significant overall gain:** with repeated CV, they help the logistic regression (+0.020) and the random forest (+0.026), in 8/10 repetitions each, but **slightly hurt the MLP** (−0.011, 2/10): with 14 features and 66 patients, the network has more room to overfit, while the random forest selects the useful features. The decision rule fixed beforehand is not met: the 10 original features already carry most of the information. The NOR ↔ HCM confusion is not removed either (thicknesses in pixels blur the 15 mm threshold). They are reported as an extension, not adopted in the final pipeline; "random forest + 14 features" (0.869) is the best observed combination but was not chosen, since selecting it after seeing the results would be optimistic.
+12. **The single 5-fold split was optimistic:** the random forest with 10 features drops from 0.863 to 0.843 with repeated CV. The repeated-CV numbers are the reliable ones. With 10 features, the three classifiers are equivalent (0.826–0.844): **the diagnostic information is in the features, not in the classifier.**
+13. **Final method:** approach B, MLP on the 10 clinical features, **0.844 ± 0.039** (repeated 10 × 5-fold CV), using the final team segmentation model.
+14. **Compared with the literature:** the best ACDC challenge methods reach 92–96% accuracy (Bernard et al., 2018; e.g. Isensee et al.: 94% in cross-validation on the training set, 92% on the test set), with 100 training patients, 3D volumes in mL, the whole cardiac cycle and more features (e.g. wall thickness in mm). 84% with 66 patients and 10 features computed from 2D PNG pixel counts is a reasonable result for this setup.
+
 ---
 
 ## 9. Difficulties encountered
@@ -655,6 +784,7 @@ ARV   [ 2  1  0  0  5]
 - **Post-processing evaluated on the val set used for model selection:** the rules and the 20% ratio were fixed a priori to limit this bias, but the reported gains remain val gains.
 - **External validation (M&Ms-2) is approximate:** the exact preprocessing of the ACDC PNGs is unknown, so it is only approximated (min-max scaling, padding, resize to 256×256). M&Ms-2 short-axis masks were re-segmented with the help of long-axis views, so part of the drop may come from different annotation protocols. Evaluated with a single model and seed, without post-processing.
 - **Team model compared with a single checkpoint per model:** one training seed each, and the three ingredients of the team model (inpainting pre-training, Mean Teacher with λ = 10, Focal CE + Dice) were changed together, so the M&Ms-2 gain cannot be attributed to one of them.
+- **Task 2 accuracy is probably slightly optimistic:** the segmentation model was trained on the labeled slices of the same 66 patients used for the diagnosis, so its masks (and the features) are better on them than on truly new patients. Retraining the segmentation inside each fold would fix it but is too expensive here.
 - **2D pooled Dice:** Dice is computed over all 2D slices pooled together, not per 3D volume and per cardiac phase (ED / ES) as in the ACDC challenge, so the numbers are not directly comparable with the challenge leaderboard.
 - **Classification validated on 13 patients only:** one patient = 7.7% accuracy, and selecting the best of 50 noisy epochs favours lucky ones. Cross-validation by patient would be more reliable.
 - **Segmentation model already saw some classification patients:** it was trained on the GT of `train/Img` (12 of the 66 labeled patients). It never saw their diagnosis (no label leakage), but its masks, and therefore their features, are likely slightly better for these patients.
@@ -669,8 +799,14 @@ ARV   [ 2  1  0  0  5]
 - [x] Semi-supervised learning with pseudo-labeling (threshold 0.9): implemented, no gain.
 - [ ] Optional pseudo-labeling variants: stricter threshold (0.99), lower weight on the pseudo-label loss, student initialized from the teacher.
 - [x] Task 2, approach A: transfer learning of the segmentation encoder (single slice and ED + ES): implemented, near chance level.
-- [x] Task 2, approach B: clinical features from the predicted masks + classifiers, 5-fold CV: **83%**.
-- [ ] Optional approach B improvements: maximum myocardium thickness feature (for HCM), segmental contraction features (for MINF vs DCM).
+- [x] Task 2, approach B: clinical features from the predicted masks + classifiers, 5-fold CV: **83%** (reference model), **86%** (team model, random forest; final method).
+- [x] Task 2, approach A (second version): frozen encoder of the team model, features pooled over the predicted heart, 5-fold CV: **73%** (logistic regression).
+- [x] Task 2, approach A + B (clinical + 10 PCA components of the encoder features): 88% (random forest), not significantly better than B.
+- [x] Task 2, MLP classifier on the clinical features: equivalent to the random forest; kept as the final classifier.
+- [x] Task 2, myocardium thickness features (4 features): physiologically valid, small gain for LR / RF but not for the MLP; not adopted.
+- [x] Task 2, repeated 10 × 5-fold cross-validation: final numbers, **MLP 0.844 ± 0.039** (10 features).
+- [ ] Task 2: train the final classifier on all 66 patients and predict the 4 unlabeled val patients (001, 012, 052, 061).
+- [ ] Optional: segmental contraction features (for MINF vs DCM).
 - [x] IoU, Hausdorff distance (HD) and HD95 as additional segmentation metrics.
 - [x] Anatomical post-processing with ablation: final rule `heart_size` (HD −0.4 to −1.0 px, Dice unchanged).
 - [x] External validation on M&Ms-2 (360 patients): Dice 0.712 overall, 0.79–0.84 on normal hearts.
