@@ -94,3 +94,75 @@ def evaluate_model(config, summary_path="./results/summary.csv", data_root="./da
         plots.save_all_predictions(model, val_dataset, run_name=config["run_name"], device=device)
     
     return row
+
+
+def evaluate_masks(preds, gts, num_classes=4):
+    """Calcule Dice, IoU (globaux) et HD, HD95, ASD, missed (par image) sur des listes de masques."""
+    class_names = metrics.CLASS_NAMES  # {1: "RV", 2: "Myo", 3: "LV"}
+    intersection = np.zeros(num_classes, dtype=np.float64)
+    total = np.zeros(num_classes, dtype=np.float64)
+
+    hd = {name: [] for name in class_names.values()}
+    hd95 = {name: [] for name in class_names.values()}
+    asd = {name: [] for name in class_names.values()}
+    missed = {name: 0 for name in class_names.values()}
+
+    for pred, gt in zip(preds, gts):
+        for c in range(num_classes):
+            p_c, g_c = (pred == c), (gt == c)
+            intersection[c] += np.logical_and(p_c, g_c).sum()
+            total[c] += p_c.sum() + g_c.sum()
+
+        for c, name in class_names.items():
+            p, g = (pred == c), (gt == c)
+            if not p.any() and not g.any():
+                continue
+            if not p.any() or not g.any():
+                missed[name] += 1
+                continue
+            d = metrics._surface_distances(p, g)
+            hd[name].append(float(d.max()))
+            hd95[name].append(float(np.percentile(d, 95)))
+            asd[name].append(float(d.mean()))
+
+    eps = 1e-8
+    dice = (2.0 * intersection + eps) / (total + eps)
+    iou = (intersection + eps) / (total - intersection + eps)
+
+    row = {}
+    for c, name in class_names.items():
+        row[f"Dice_{name}"] = float(dice[c])
+        row[f"IoU_{name}"] = float(iou[c])
+        row[f"HD_{name}"] = float(np.mean(hd[name])) if hd[name] else float("nan")
+        row[f"HD95_{name}"] = float(np.mean(hd95[name])) if hd95[name] else float("nan")
+        row[f"ASD_{name}"] = float(np.mean(asd[name])) if asd[name] else float("nan")
+        row[f"Missed_{name}"] = missed[name]
+
+    names = list(class_names.values())
+    row["Dice_mean"] = float(np.mean([row[f"Dice_{n}"] for n in names]))
+    row["IoU_mean"] = float(np.mean([row[f"IoU_{n}"] for n in names]))
+    row["HD_mean"] = float(np.nanmean([row[f"HD_{n}"] for n in names]))
+    row["HD95_mean"] = float(np.nanmean([row[f"HD95_{n}"] for n in names]))
+    row["ASD_mean"] = float(np.nanmean([row[f"ASD_{n}"] for n in names]))
+    row["Missed_total"] = int(sum(missed.values()))
+    return row
+
+
+def build_comparison_tables(rows, index_col="Method", baseline_name=None):
+    """Construit (summary_df, detailed_df) avec les gains Δ par rapport à la baseline."""
+    import pandas as pd
+
+    detailed_df = pd.DataFrame(rows).set_index(index_col)
+    cols = [c for c in ["Dice_mean", "IoU_mean", "HD_mean", "HD95_mean", "ASD_mean", "Missed_total", "ms_per_img"]
+            if c in detailed_df.columns]
+    summary_df = detailed_df[cols].copy()
+
+    if baseline_name is not None and baseline_name in detailed_df.index:
+        base = detailed_df.loc[baseline_name]
+        summary_df["ΔDice"] = summary_df["Dice_mean"] - base["Dice_mean"]
+        summary_df["ΔIoU"] = summary_df["IoU_mean"] - base["IoU_mean"]
+        summary_df["ΔHD"] = summary_df["HD_mean"] - base["HD_mean"]
+        summary_df["ΔHD95"] = summary_df["HD95_mean"] - base["HD95_mean"]
+        summary_df["ΔASD"] = summary_df["ASD_mean"] - base["ASD_mean"]
+
+    return summary_df, detailed_df
