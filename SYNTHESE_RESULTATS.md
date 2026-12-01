@@ -4,14 +4,16 @@
 
 66 patients (NOR 15, MINF 15, DCM 12, HCM 16, ARV 8). Validation croisée à 5 folds par patient, stratifiée, seed 42 : les quatre approches utilisent les mêmes folds. Réseau transféré : `UNetPaper32`, Mean Teacher du groupe (`ep200_warm`). Prédictions prises à la dernière epoch.
 
-### Meilleur run de chaque approche (sur la macro F1)
+### Run retenu pour chaque approche
+
+Meilleure macro F1 pour les approches 1 à 3. Pour les mesures, le groupe garde 9 mesures (sans `Myo_ES/ED`) : même accuracy qu'avec 10, macro F1 presque égale (0.872 contre 0.874).
 
 | Approche | Patients bien classés | Accuracy | Macro F1 | Rappel macro | Écart-type entre folds |
 |---|---|---|---|---|---|
 | 1. Encodeur gelé | 38/66 | 0.576 | 0.545 | 0.545 | 0.149 |
 | 2. UNet complet gelé | 48/66 | 0.727 | 0.733 | 0.711 | 0.187 |
 | 3. Fine-tuning (`up3` + `up4`) | 51/66 | 0.773 | 0.768 | 0.753 | 0.121 |
-| 4. Dix mesures | 58/66 | 0.879 | 0.874 | 0.880 | 0.056 |
+| 4. Neuf mesures (modèle final) | 58/66 | 0.879 | 0.872 | 0.868 | 0.056 |
 
 ### Rappel par maladie
 
@@ -20,7 +22,7 @@
 | 1. Encodeur gelé | 0.667 | 0.600 | 0.333 | 0.750 | 0.375 |
 | 2. UNet complet gelé | 0.733 | 0.800 | 0.583 | 0.813 | 0.625 |
 | 3. Fine-tuning (`up3` + `up4`) | 0.733 | 0.867 | 0.667 | 0.875 | 0.625 |
-| 4. Dix mesures | 0.867 | 0.867 | 0.917 | 0.875 | 0.875 |
+| 4. Neuf mesures (modèle final) | 0.867 | 0.867 | 0.917 | 0.938 | 0.750 |
 
 Un autre run de l'encodeur gelé a un patient de plus (39/66) mais une macro F1 plus basse (0.515) : il ne trouve aucun ARV.
 
@@ -64,13 +66,13 @@ Départ (UNet gelé) : 0.727 d'accuracy, 0.733 de macro F1.
 
 La dernière ligne n'est pas retenue : sa loss d'entraînement démarre à 3.29. Seul le réglage retenu a un run complet enregistré. Le gain (3 patients) vient surtout d'un fold et reste à confirmer.
 
-### Dix mesures : runs
+### Mesures : runs
 
 | Run | Accuracy | Macro F1 | NOR | MINF | DCM | HCM | ARV |
 |---|---|---|---|---|---|---|---|
-| 200 epochs | 0.848 | 0.845 | 0.867 | 0.800 | 0.833 | 0.875 | 0.875 |
-| 300 epochs | 0.879 | 0.874 | 0.867 | 0.867 | 0.917 | 0.875 | 0.875 |
-| 300 epochs, sans `Myo_ES/ED` | 0.879 | 0.872 | 0.867 | 0.867 | 0.917 | 0.938 | 0.750 |
+| 10 mesures, 200 epochs | 0.848 | 0.845 | 0.867 | 0.800 | 0.833 | 0.875 | 0.875 |
+| 10 mesures, 300 epochs | 0.879 | 0.874 | 0.867 | 0.867 | 0.917 | 0.875 | 0.875 |
+| 9 mesures (sans `Myo_ES/ED`), 300 epochs : modèle final | 0.879 | 0.872 | 0.867 | 0.867 | 0.917 | 0.938 | 0.750 |
 
 Limites : peu de patients (un patient = 1.5 point), réglages comparés sur les mêmes folds que le score, 12 des 66 patients utilisés pour entraîner la segmentation.
 

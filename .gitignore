@@ -1,9 +1,9 @@
-# Donn�es (non versionn�es)
+# Données (non versionnées)
 /Data
 /MetaData
 /mini_data
 
-# R�sultats : on garde la structure des dossiers, pas le contenu
+# Résultats : on garde la structure des dossiers, pas le contenu
 /results/**
 !/results/**/
 !/results/**/.gitkeep
@@ -20,3 +20,7 @@ __pycache__/
 .DS_Store
 .~lock.*
 .venv/
+
+# Poids nécessaires pour faire les prédictions (exceptions, à laisser à la fin)
+!/results/models/UNetPaper32_FocalCEDiceLoss_AdamW_lr0.001_ep200_wd0.0001_aug_MT_mse_a0.99_l10_warm.pth
+!/results/classification_mesures/final_model.pth
