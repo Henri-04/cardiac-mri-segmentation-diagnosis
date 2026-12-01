@@ -1,6 +1,22 @@
+# Données (non versionnées)
 /Data
 /MetaData
 /mini_data
-/__pycache__
+
+# Résultats : on garde la structure des dossiers, pas le contenu
+/results/**
+!/results/**/
+!/results/**/.gitkeep
+
+# Autres sorties
+*.pth
+/models
 /runs
 /Statistics
+
+# Fichiers temporaires
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store
+.~lock.*
+.venv/
