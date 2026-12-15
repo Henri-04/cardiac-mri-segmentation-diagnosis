@@ -1,34 +1,28 @@
-# Data: keep the folder structure, ignore the contents
-/data/**
-!/data/**/
-!/data/**/.gitkeep
-/mini_data
+# Datasets (not tracked in public repo; see README for setup)
+/Data/
+/data/
+/mini_data/
 
-# Results: keep the folder structure, ignore the contents
+# Intermediate training outputs (keep folder placeholders only)
 /results/**
 !/results/**/
 !/results/**/.gitkeep
 
-# Other outputs
-/models
-/runs
-/Statistics
-*.pth
-
-# Temporary files
-__pycache__/
-.ipynb_checkpoints/
-.DS_Store
-
-# Virtual environment
-<<<<<<< Updated upstream
-.venv/
-=======
-.venv/
-
-# Premier rendu: exported inference outputs
-*.png
-*.cfg
->>>>>>> Stashed changes
-
+# Temporary scratch and local slide files
+/temp/
+/presentation/
+*.pptx
 notes.txt
+supervised_base_unet.png
+output.gif
+
+# Model weights (track final release checkpoints only)
+*.pth
+!rendu_final/checkpoints/*.pth
+
+# Python / Jupyter / OS
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+.DS_Store
