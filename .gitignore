@@ -1,6 +1,47 @@
-/Data
-/MetaData
-/mini_data
-/__pycache__
-/runs
-/Statistics
+# Datasets (not tracked in public repo; see README for setup)
+/Data/
+/data/
+/mini_data/
+
+# Intermediate training outputs (keep folder placeholders only)
+/results/**
+!/results/**/
+!/results/**/.gitkeep
+/Results/
+/runs/
+/models/
+/exports/
+/Statistics/
+
+# Temporary scratch and local slide files
+/temp/
+/presentation/
+*.pptx
+notes.txt
+TODO.txt
+supervised_base_unet.png
+output.gif
+
+# Model weights (track final release checkpoints only)
+*.pth
+!rendu_final/checkpoints/*.pth
+
+# Python / Jupyter / Packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.ipynb_checkpoints/
+.venv/
+venv/
+.pytest_cache/
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
