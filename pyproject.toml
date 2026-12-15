@@ -1,5 +1,5 @@
 [project]
-name = "cardiac-mri-semisup-acdc"
+name = "cardiac-mri-segmentation-diagnosis"
 version = "1.0.0"
 description = "Semi-supervised cardiac MRI segmentation (U-Net + Mean Teacher + Post-DAE) and transfer-learning cardiac diagnosis on ACDC (MTI865 - ETS Montreal)."
 readme = "README.md"

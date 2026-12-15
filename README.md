@@ -10,7 +10,7 @@ End-to-end deep learning pipeline for short-axis cardiac cine-MRI analysis on an
 2. **Task 2 — Automated 5-class cardiac diagnosis** (`NOR`, `MINF`, `DCM`, `HCM`, `ARV`) via transfer learning from the frozen segmentation network, extracting 9 volumetric/functional clinical measures fed to a 50-parameter linear classifier.
 
 > **Standalone inference package (course submission):** see [`rendu_final/`](rendu_final/) (includes pre-trained checkpoints, model definitions, 2-patient sample data, and French instructions in [`rendu_final/README.md`](rendu_final/README.md)).  
-> **Technical report (French, IEEE format):** [`docs/Rapport_MTI865.pdf`](docs/Rapport_MTI865.pdf) *(add compiled PDF before final push if not yet uploaded)*.
+> **Technical report (French, IEEE format):** [`docs/Rapport_MTI865_A26.pdf`](docs/Rapport_MTI865_A26.pdf).
 
 <p align="center">
   <img src="figures/hearts_3d_heartbeat_NOR_vs_DCM.gif" alt="3D cardiac reconstruction NOR vs DCM across ED and ES" width="760"/>
@@ -132,8 +132,8 @@ The 9 extracted features are `EF_LV`, `EF_RV`, `RV/LV`, `Myo/LV`, `V_RV(ED)`, `V
 The `rendu_final/` folder is self-contained and includes the three final checkpoints (~32 MB total) plus 2 sample patients (`rendu_final/sample/`).
 
 ```bash
-git clone https://github.com/Henri-04/projet_cnn_mti865.git
-cd projet_cnn_mti865
+git clone https://github.com/Henri-04/cardiac-mri-segmentation-diagnosis.git
+cd cardiac-mri-segmentation-diagnosis
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -183,7 +183,8 @@ print(pred_class, probs, measures)
 ├── README.md                                  # Project overview (this file)
 ├── requirements.txt                           # Python dependencies
 ├── pyproject.toml                             # Project metadata
-├── docs/                                      # Technical report PDF (French)
+├── docs/
+│   └── Rapport_MTI865_A26.pdf                 # Technical report (French, IEEE format)
 ├── figures/                                   # Report figures & 3D cardiac GIF
 ├── rendu_final/                               # Standalone inference bundle (course submission)
 │   ├── checkpoints/                           # seg_unet.pth, seg_postproc.pth, cls_final_model.pth

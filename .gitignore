@@ -7,12 +7,18 @@
 /results/**
 !/results/**/
 !/results/**/.gitkeep
+/Results/
+/runs/
+/models/
+/exports/
+/Statistics/
 
 # Temporary scratch and local slide files
 /temp/
 /presentation/
 *.pptx
 notes.txt
+TODO.txt
 supervised_base_unet.png
 output.gif
 
@@ -20,9 +26,22 @@ output.gif
 *.pth
 !rendu_final/checkpoints/*.pth
 
-# Python / Jupyter / OS
+# Python / Jupyter / Packaging
 __pycache__/
 *.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
 .ipynb_checkpoints/
 .venv/
+venv/
+.pytest_cache/
+
+# OS / Editors
 .DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
