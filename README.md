@@ -106,11 +106,11 @@ The 9 extracted features are `EF_LV`, `EF_RV`, `RV/LV`, `Myo/LV`, `V_RV(ED)`, `V
 ### Interpretability
 
 - **Linear weights:** each class aligns with expected clinical criteria (`NOR`: high `EF_LV`, `HCM`: elevated `Myo/LV` and `V_MY(ED)`, `ARV`: elevated `V_RV(ED)` and `RV/LV`, `DCM`: reduced `EF_LV` & `EF_RV` with LV dilation, `MINF`: reduced `EF_LV` with preserved `EF_RV`).
-- **2D t-SNE** of the 9 standardized measures separates the 5 pathologies cleanly, with the 8 cross-validation errors occurring almost exclusively on class boundaries.
+- **2D t-SNE** of the 9 standardized measures separates the 5 diagnostic classes cleanly, with the 8 cross-validation errors occurring almost exclusively on class boundaries.
 - **HiResCAM** computed on `up4` (via differentiable soft-volume relaxation, which reproduces `66/66` hard predictions identically) confirms that activations focus on the relevant anatomy (thickened myocardium in `HCM`, dilated RV in `ARV`, poorly contracting cavities in `DCM`/`MINF`).
 
 <p align="center">
-  <img src="figures/fig5_cam_classif.png" alt="HiResCAM maps across the 5 cardiac pathologies" width="900"/>
+  <img src="figures/fig5_cam_classif.png" alt="HiResCAM maps across the 5 diagnostic classes" width="900"/>
 </p>
 
 <p align="center">
